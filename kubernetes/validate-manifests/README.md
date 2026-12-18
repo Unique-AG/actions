@@ -10,7 +10,7 @@ Checks rendered Kubernetes manifests in CI, so a broken manifest fails the pull 
 
 Built-in schemas come from a pinned commit of [yannh/kubernetes-json-schema](https://github.com/yannh/kubernetes-json-schema) (kubeconform's default source), and third-party CRD schemas from a pinned commit of the [datreeio CRDs catalog](https://github.com/datreeio/CRDs-catalog). Non-built-in kinds (CRDs) without a schema are listed in the job summary as not checked; set `fail_on_missing_schemas: true` to fail on them instead, or add your own schemas with `schema_locations`. A built-in API that a listed Kubernetes version does not serve always fails. `apiextensions.k8s.io/v1` CustomResourceDefinitions are not schema-checked, since no standalone schema for them exists; pluto still reports removed CRD API versions.
 
-All checks see the manifests as the API server would store them: null fields are dropped, and Helm test hooks (`helm.sh/hook: test`), which only `helm test` creates, are left out and listed in the job summary.
+Helm test hooks (every `helm.sh/hook` event is `test`), which only `helm test` creates, are left out and listed in the job summary; a hook that also runs at install or upgrade is checked. Kyverno sees objects as the API server stores them, with null fields dropped; kubeconform checks them as rendered, so an unknown field fails even when its value is null.
 
 ## Usage
 

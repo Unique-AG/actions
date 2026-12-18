@@ -16,8 +16,8 @@ OUTPUT="${GITHUB_OUTPUT:-/dev/null}"
 # Built-in Kubernetes schemas (kubeconform's default source) and third-party CRD schemas, each pinned to one commit.
 K8S_SCHEMAS_BASE='https://raw.githubusercontent.com/yannh/kubernetes-json-schema/e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1'
 K8S_SCHEMAS="$K8S_SCHEMAS_BASE"'/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json'
-# Whether a document is a Helm test hook (helm.sh/hook lists test, or its old test-success/test-failure names).
-HELM_TEST='((.metadata.annotations."helm.sh/hook" // "") | split(",") | map(sub(" "; "")) | any_c(. == "test" or . == "test-success" or . == "test-failure"))'
+# Whether a document is only a Helm test hook: every helm.sh/hook event is test (or test-success/test-failure).
+HELM_TEST='((.metadata.annotations."helm.sh/hook" // "") | test("^ *test(-success|-failure)? *(, *test(-success|-failure)? *)*$"))'
 CRD_GVK='apiextensions.k8s.io/v1/CustomResourceDefinition'
 CRDS_CATALOG='https://raw.githubusercontent.com/datreeio/CRDs-catalog/a156431e79b70bc42c4a280a90abc1d5f1045e69/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
@@ -119,22 +119,32 @@ if [[ ! -s "$WORK_DIR/files.txt" ]]; then
   finish
   exit 0
 fi
-# One flat copy, so pluto and kyverno read exactly the same files as kubeconform.
+# One flat copy for kubeconform and pluto, and one with null fields dropped for Kyverno.
+mkdir -p "$WORK_DIR/kyverno-manifests"
 n=0
 while IFS= read -r -d '' f; do
   n=$((n + 1))
   # A sanitized name keeps separators and line breaks out of the tools' report records.
   safe="${f##*/}"
   safe="${safe//[^A-Za-z0-9._-]/_}"
-  staged="$WORK_DIR/manifests/$(printf '%05d' "$n")-${safe}"
-  # Leave out Helm test hooks, which only `helm test` creates, and drop null fields as the API
-  # server does on admission (charts often render empty keys). A file yq cannot parse is staged
+  name="$(printf '%05d' "$n")-${safe}"
+  staged="$WORK_DIR/manifests/$name"
+  # Leave out Helm test hooks, which only `helm test` creates. A file yq cannot parse is staged
   # as is, so kubeconform reports it.
-  if yq "select($HELM_TEST | not) | del(.. | select(tag == \"!!null\" and parent | tag == \"!!map\"))" "$f" > "$staged" 2>/dev/null; then
-    yq -N "select($HELM_TEST) | .kind + \"/\" + (.metadata.name // \"\")" "$f" >> "$WORK_DIR/helm-tests.txt"
+  if ! tests=$(yq -N "select($HELM_TEST) | .kind + \"/\" + (.metadata.name // \"\")" "$f" 2>/dev/null); then
+    cp "$f" "$staged"
+    cp "$f" "$WORK_DIR/kyverno-manifests/$name"
+    continue
+  fi
+  if [[ -n "$tests" ]]; then
+    echo "$tests" >> "$WORK_DIR/helm-tests.txt"
+    yq "select($HELM_TEST | not)" "$f" > "$staged"
   else
     cp "$f" "$staged"
   fi
+  # Kyverno sees objects as the API server stores them: null fields (charts often render empty
+  # keys) are dropped on admission. kubeconform keeps them, so an unknown field still fails.
+  yq 'del(.. | select(tag == "!!null" and parent | tag == "!!map"))' "$staged" > "$WORK_DIR/kyverno-manifests/$name"
 done < "$WORK_DIR/files.txt"
 echo "Checking $n file(s)."
 if [[ -s "$WORK_DIR/helm-tests.txt" ]]; then
@@ -269,7 +279,7 @@ if [[ -n "$KYVERNO_POLICIES" ]]; then
     exception_args=()
     [[ -s "$exceptions" ]] && exception_args=(--exception "$exceptions")
     report="$WORK_DIR/kyverno.json"
-    "$BIN_DIR/kyverno" apply "$policies" --resource "$WORK_DIR/manifests" ${exception_args[@]+"${exception_args[@]}"} \
+    "$BIN_DIR/kyverno" apply "$policies" --resource "$WORK_DIR/kyverno-manifests" ${exception_args[@]+"${exception_args[@]}"} \
       --policy-report --output-format json > "$WORK_DIR/kyverno-raw.txt" 2> "$WORK_DIR/kyverno.log" || true
     # Namespaced policies add their own report after a --- separator; merge every document into one.
     yq eval-all -o json -I0 '.' "$WORK_DIR/kyverno-raw.txt" 2>> "$WORK_DIR/kyverno.log" \

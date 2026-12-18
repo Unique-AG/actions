@@ -46,8 +46,8 @@ jobs:
           kubernetes_versions: "1.32.0 1.34.0"
           kyverno_policies: kubernetes/validate-manifests/tests/policies.yaml
 
-      # Errors: 2 schema, 2 unserved APIs, 1 removed API, 1 cluster Deny and 2 unscored Deny violations.
-      # Warnings: 3 Audit violations, from cluster, namespaced and namespace-less policies (see tests/).
+      # Errors: 4 schema (2 per version, one a null unknown field), 2 unserved APIs, 1 removed API, 2 cluster Deny, 2 unscored Deny.
+      # Warnings: 4 Audit violations, from cluster, namespaced and namespace-less policies (see tests/).
       - name: Broken manifests report each problem
         shell: bash
         env:
@@ -56,7 +56,7 @@ jobs:
           WARNINGS: ${{ steps.bad.outputs.warnings }}
         run: |
           echo "outcome=$OUTCOME errors=$ERRORS warnings=$WARNINGS"
-          [[ "$OUTCOME" == failure && "$ERRORS" == 8 && "$WARNINGS" == 3 ]]
+          [[ "$OUTCOME" == failure && "$ERRORS" == 11 && "$WARNINGS" == 4 ]]
 
       - name: Legacy Kyverno policies are rejected
         id: legacy
