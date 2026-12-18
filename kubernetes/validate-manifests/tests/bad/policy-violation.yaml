@@ -1,0 +1,16 @@
+# Violates the Deny policy (runs as root) and the Audit policy (writable root filesystem).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: root
+  namespace: demo
+spec:
+  selector:
+    matchLabels: {app: root}
+  template:
+    metadata:
+      labels: {app: root}
+    spec:
+      containers:
+        - name: root
+          image: registry.example.com/root:1.0.0

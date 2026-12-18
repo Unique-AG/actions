@@ -1,0 +1,19 @@
+# Schema error: replicas must be an integer.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: invalid
+  namespace: demo
+spec:
+  replicas: "two"
+  selector:
+    matchLabels: {app: invalid}
+  template:
+    metadata:
+      labels: {app: invalid}
+    spec:
+      securityContext: {runAsNonRoot: true}
+      containers:
+        - name: invalid
+          image: registry.example.com/invalid:1.0.0
+          securityContext: {readOnlyRootFilesystem: true}

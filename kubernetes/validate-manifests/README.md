@@ -1,0 +1,57 @@
+# validate-manifests
+
+Checks rendered Kubernetes manifests in CI, so a broken manifest fails the pull request instead of the Argo CD sync:
+
+| Check | Tool | Fails on | Warns on |
+|---|---|---|---|
+| Schemas | [kubeconform](https://github.com/yannh/kubeconform), strict | Invalid or unknown fields; a built-in API that a listed Kubernetes version does not serve | — |
+| Removed and deprecated APIs | [pluto](https://github.com/FairwindsOps/pluto) | APIs removed in the newest listed version | APIs deprecated in it |
+| Kyverno policies (optional) | [Kyverno CLI](https://kyverno.io/docs/kyverno-cli/) | Violations of policies in `Deny` / `Enforce` mode; evaluation errors; a policy set the CLI loads no rules from | Violations of `Audit` / `Warn` policies |
+
+Schemas for third-party CRDs come from a pinned commit of the [datreeio CRDs catalog](https://github.com/datreeio/CRDs-catalog). Kinds without a schema are listed in the job summary as not checked; set `fail_on_missing_schemas: true` to fail on them instead, or add your own schemas with `schema_locations`.
+
+## Usage
+
+Render the manifests first, then point the action at them:
+
+```yaml
+- name: Render
+  run: |
+    mkdir -p rendered policies
+    helm template my-app ./charts/my-app -f values/prod.yaml > rendered/my-app.yaml
+    # the policy set as the target cluster runs it, including its PolicyExceptions
+    helm template policies ./charts/my-policies -f values/prod-policies.yaml > policies/prod.yaml
+
+- uses: unique-ag/actions/kubernetes/validate-manifests@<sha> # validate-manifests@1.0.0
+  with:
+    manifests: rendered
+    kubernetes_versions: "1.32.0 1.34.0" # oldest and newest version you run
+    kyverno_policies: policies/prod.yaml
+```
+
+Validate each cluster against its own policy set: exceptions and modes differ per cluster, and only the cluster's `Deny` / `Enforce` policies fail the check.
+
+## Inputs
+
+| Input | Required | Description |
+|---|---|---|
+| `manifests` | yes | Space-separated files or directories of rendered manifests; directories are searched for `*.yaml` / `*.yml`. A path that does not exist fails the action. |
+| `kubernetes_versions` | yes | Space-separated `X.Y.Z` versions the manifests must work on, e.g. the oldest and newest cluster version. |
+| `schema_locations` | no | Extra kubeconform schema locations, one per line. |
+| `fail_on_missing_schemas` | no | `true` fails on kinds without a schema. Default `false`. |
+| `kyverno_policies` | no | Space-separated files or directories of rendered Kyverno policies. `ValidatingPolicy`, `NamespacedValidatingPolicy`, `ClusterPolicy` and `Policy` documents are applied with the `PolicyException`s found next to them; other kinds are ignored. Empty skips the policy check. |
+
+## Outputs
+
+| Output | Description |
+|---|---|
+| `errors` | Number of errors. Any error fails the action. |
+| `warnings` | Number of warnings. |
+
+## Requirements
+
+A Linux runner (amd64 or arm64) with bash 4+, `curl`, `jq` and [mikefarah/yq](https://github.com/mikefarah/yq) v4, and access to `github.com` and `raw.githubusercontent.com`. GitHub-hosted Ubuntu runners have all of these.
+
+## Tool versions
+
+`install.sh` pins kubeconform, pluto and the Kyverno CLI with their SHA-256 and refuses an archive that does not match. Keep the Kyverno CLI on the version your clusters run: an older CLI loads no rules from newer policy APIs (the action fails when that happens). To bump a tool, change its version and both checksums in `install.sh`, taken from the release's checksums file.

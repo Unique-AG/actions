@@ -1,0 +1,53 @@
+name: "Validate Kubernetes Manifests"
+description: "Checks rendered Kubernetes manifests before they reach a cluster: schemas (kubeconform), removed and deprecated APIs (pluto) and Kyverno policies with their exceptions (kyverno apply)."
+
+inputs:
+  manifests:
+    description: "Space-separated files or directories of rendered manifests (e.g. helm template output). Directories are searched recursively for *.yaml and *.yml."
+    required: true
+  kubernetes_versions:
+    description: "Space-separated Kubernetes versions the manifests must work on, e.g. the oldest and newest cluster version (\"1.32.0 1.34.0\"). Schemas are checked against each one; removed APIs are checked against the newest."
+    required: true
+  schema_locations:
+    description: "Extra kubeconform schema locations, one per line, checked after the Kubernetes built-ins and the pinned CRDs catalog (e.g. a directory of your own CRD schemas)."
+    required: false
+    default: ""
+  fail_on_missing_schemas:
+    description: "Fail when a resource kind has no schema in any location. When false, such resources are listed in the summary as not checked."
+    required: false
+    default: "false"
+  kyverno_policies:
+    description: "Space-separated files or directories of rendered Kyverno policies, as the cluster runs them (e.g. the policy chart rendered with the cluster's values). PolicyExceptions in them are applied. Leave empty to skip the policy check."
+    required: false
+    default: ""
+
+outputs:
+  errors:
+    description: "Number of errors found. Any error fails the action."
+    value: ${{ steps.validate.outputs.errors }}
+  warnings:
+    description: "Number of warnings found: deprecated APIs and violations of audit-only Kyverno policies."
+    value: ${{ steps.validate.outputs.warnings }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install kubeconform, pluto and the Kyverno CLI
+      shell: bash
+      env:
+        BIN_DIR: ${{ runner.temp }}/validate-manifests/bin
+        NEEDS_KYVERNO: ${{ inputs.kyverno_policies != '' }}
+      run: '"$GITHUB_ACTION_PATH/install.sh"'
+
+    - name: Validate manifests
+      id: validate
+      shell: bash
+      env:
+        BIN_DIR: ${{ runner.temp }}/validate-manifests/bin
+        WORK_DIR: ${{ runner.temp }}/validate-manifests/work
+        MANIFESTS: ${{ inputs.manifests }}
+        KUBERNETES_VERSIONS: ${{ inputs.kubernetes_versions }}
+        SCHEMA_LOCATIONS: ${{ inputs.schema_locations }}
+        FAIL_ON_MISSING_SCHEMAS: ${{ inputs.fail_on_missing_schemas }}
+        KYVERNO_POLICIES: ${{ inputs.kyverno_policies }}
+      run: '"$GITHUB_ACTION_PATH/validate.sh"'
