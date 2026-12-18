@@ -13,7 +13,7 @@ inputs:
     required: false
     default: ""
   fail_on_missing_schemas:
-    description: "Fail when a resource kind has no schema in any location. When false, such resources are listed in the summary as not checked."
+    description: "Fail on non-built-in kinds (CRDs) without a schema in any location. When false, they are listed in the summary as not checked. A built-in API that a listed Kubernetes version does not serve always fails."
     required: false
     default: "false"
   kyverno_policies:

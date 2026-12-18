@@ -8,7 +8,7 @@ Checks rendered Kubernetes manifests in CI, so a broken manifest fails the pull 
 | Removed and deprecated APIs | [pluto](https://github.com/FairwindsOps/pluto) | APIs removed in the newest listed version | APIs deprecated in it |
 | Kyverno policies (optional) | [Kyverno CLI](https://kyverno.io/docs/kyverno-cli/) | Violations of `Deny` policies; evaluation errors; a policy set the CLI loads no rules from; legacy `kyverno.io` ClusterPolicy / Policy | Violations of `Audit` / `Warn` policies |
 
-Built-in schemas come from a pinned commit of [yannh/kubernetes-json-schema](https://github.com/yannh/kubernetes-json-schema) (kubeconform's default source), and third-party CRD schemas from a pinned commit of the [datreeio CRDs catalog](https://github.com/datreeio/CRDs-catalog). Kinds without a schema are listed in the job summary as not checked; set `fail_on_missing_schemas: true` to fail on them instead, or add your own schemas with `schema_locations`.
+Built-in schemas come from a pinned commit of [yannh/kubernetes-json-schema](https://github.com/yannh/kubernetes-json-schema) (kubeconform's default source), and third-party CRD schemas from a pinned commit of the [datreeio CRDs catalog](https://github.com/datreeio/CRDs-catalog). Non-built-in kinds (CRDs) without a schema are listed in the job summary as not checked; set `fail_on_missing_schemas: true` to fail on them instead, or add your own schemas with `schema_locations`. A built-in API that a listed Kubernetes version does not serve always fails.
 
 ## Usage
 
@@ -38,7 +38,7 @@ Validate each cluster against its own policy set: exceptions and modes differ pe
 | `manifests` | yes | Space-separated files or directories of rendered manifests; directories are searched for `*.yaml` / `*.yml`, following symlinks (a broken one fails). A path that does not exist fails the action; existing paths without YAML files pass with a notice, since a change may render nothing. |
 | `kubernetes_versions` | yes | Space-separated `X.Y.Z` versions the manifests must work on, e.g. the oldest and newest cluster version. |
 | `schema_locations` | no | Extra kubeconform schema locations, one per line. |
-| `fail_on_missing_schemas` | no | `true` fails on kinds without a schema. Default `false`. |
+| `fail_on_missing_schemas` | no | `true` also fails on non-built-in kinds without a schema. Default `false`. Built-in APIs a listed Kubernetes version does not serve always fail. |
 | `kyverno_policies` | no | Space-separated files or directories of rendered Kyverno policies. `ValidatingPolicy` and `NamespacedValidatingPolicy` documents (`policies.kyverno.io`) are applied with the `PolicyException`s found next to them; other kinds are ignored, except legacy `kyverno.io` ClusterPolicy / Policy, which Kyverno v1.20 no longer executes and which fail the check. Empty skips the policy check. |
 
 ## Outputs
