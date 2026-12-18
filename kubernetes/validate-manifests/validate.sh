@@ -16,6 +16,7 @@ OUTPUT="${GITHUB_OUTPUT:-/dev/null}"
 # Built-in Kubernetes schemas (kubeconform's default source) and third-party CRD schemas, each pinned to one commit.
 K8S_SCHEMAS_BASE='https://raw.githubusercontent.com/yannh/kubernetes-json-schema/e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1'
 K8S_SCHEMAS="$K8S_SCHEMAS_BASE"'/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json'
+CRD_GVK='apiextensions.k8s.io/v1/CustomResourceDefinition'
 CRDS_CATALOG='https://raw.githubusercontent.com/datreeio/CRDs-catalog/a156431e79b70bc42c4a280a90abc1d5f1045e69/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
 errors=0
@@ -153,7 +154,8 @@ for v in "${versions[@]}"; do
     error "No Kubernetes $v schemas in the pinned schema set ($(head -c 200 "$WORK_DIR/probe.log")); pick a released patch version or bump the pin."
     continue
   fi
-  args=(-strict -summary -verbose -output json -kubernetes-version "$v" -schema-location "$K8S_SCHEMAS" -schema-location "$CRDS_CATALOG")
+  # The schema set has no standalone CRD schema in any version (JSONSchemaProps is recursive), so v1 CRDs are skipped.
+  args=(-strict -summary -verbose -output json -kubernetes-version "$v" -skip "$CRD_GVK" -schema-location "$K8S_SCHEMAS" -schema-location "$CRDS_CATALOG")
   while IFS= read -r loc; do
     [[ -n "$loc" ]] && args+=(-schema-location "$loc")
   done <<< "$SCHEMA_LOCATIONS"
@@ -171,7 +173,7 @@ for v in "${versions[@]}"; do
       statusInvalid | statusError)
         error "Kubernetes $v: $kind $name ($api) in $(basename "$file"): $msg" ;;
       statusSkipped)
-        if builtin_api "$api"; then
+        if [[ "$api/$kind" != "$CRD_GVK" ]] && builtin_api "$api"; then
           error "Kubernetes $v does not serve $api $kind ($name in $(basename "$file"))."
         else
           echo "$api $kind" >> "$not_checked"

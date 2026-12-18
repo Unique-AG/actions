@@ -55,3 +55,22 @@ metadata:
   namespace: demo
 data:
   mode: production
+---
+# No schema set ships a standalone CRD schema, so a v1 CustomResourceDefinition must not fail as unserved.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgets.example.com
+spec:
+  group: example.com
+  names:
+    kind: Widget
+    plural: widgets
+  scope: Namespaced
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
