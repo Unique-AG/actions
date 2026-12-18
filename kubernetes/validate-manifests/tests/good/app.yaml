@@ -76,3 +76,16 @@ spec:
       schema:
         openAPIV3Schema:
           type: object
+---
+# A Helm test hook runs only under `helm test`, so a violating one must not fail the check.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: app-test
+  namespace: demo
+  annotations:
+    helm.sh/hook: test
+spec:
+  containers:
+    - name: test
+      image: registry.example.com/test:1.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000

@@ -16,6 +16,8 @@ OUTPUT="${GITHUB_OUTPUT:-/dev/null}"
 # Built-in Kubernetes schemas (kubeconform's default source) and third-party CRD schemas, each pinned to one commit.
 K8S_SCHEMAS_BASE='https://raw.githubusercontent.com/yannh/kubernetes-json-schema/e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1'
 K8S_SCHEMAS="$K8S_SCHEMAS_BASE"'/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json'
+# Whether a document is a Helm test hook (helm.sh/hook lists test, or its old test-success/test-failure names).
+HELM_TEST='((.metadata.annotations."helm.sh/hook" // "") | split(",") | map(sub(" "; "")) | any_c(. == "test" or . == "test-success" or . == "test-failure"))'
 CRD_GVK='apiextensions.k8s.io/v1/CustomResourceDefinition'
 CRDS_CATALOG='https://raw.githubusercontent.com/datreeio/CRDs-catalog/a156431e79b70bc42c4a280a90abc1d5f1045e69/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
@@ -125,11 +127,22 @@ while IFS= read -r -d '' f; do
   safe="${f##*/}"
   safe="${safe//[^A-Za-z0-9._-]/_}"
   staged="$WORK_DIR/manifests/$(printf '%05d' "$n")-${safe}"
-  # Drop null fields as the API server does on admission (charts often render empty keys).
-  # A file yq cannot parse is staged as is, so kubeconform reports it.
-  yq 'del(.. | select(tag == "!!null" and parent | tag == "!!map"))' "$f" > "$staged" 2>/dev/null || cp "$f" "$staged"
+  # Leave out Helm test hooks, which only `helm test` creates, and drop null fields as the API
+  # server does on admission (charts often render empty keys). A file yq cannot parse is staged
+  # as is, so kubeconform reports it.
+  if yq "select($HELM_TEST | not) | del(.. | select(tag == \"!!null\" and parent | tag == \"!!map\"))" "$f" > "$staged" 2>/dev/null; then
+    yq "select($HELM_TEST) | .kind + \"/\" + (.metadata.name // \"\")" "$f" >> "$WORK_DIR/helm-tests.txt"
+  else
+    cp "$f" "$staged"
+  fi
 done < "$WORK_DIR/files.txt"
 echo "Checking $n file(s)."
+if [[ -s "$WORK_DIR/helm-tests.txt" ]]; then
+  {
+    echo
+    echo "Not checked, Helm test hooks (only \`helm test\` creates them): $(sort -u "$WORK_DIR/helm-tests.txt" | sed 's/^/`/; s/$/`/' | paste -sd ',' - | sed 's/,/, /g')"
+  } >> "$SUMMARY"
+fi
 
 versions=()
 for v in $KUBERNETES_VERSIONS; do
