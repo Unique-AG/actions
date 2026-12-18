@@ -99,3 +99,20 @@ spec:
   validations:
     - expression: "'team' in object.metadata.?labels.orValue({})"
       message: "Deployments must carry a team label."
+---
+# Namespaced but rendered without a namespace: the report names it by its bare name; Audit must still only warn.
+apiVersion: policies.kyverno.io/v1
+kind: NamespacedValidatingPolicy
+metadata:
+  name: configmap-needs-data
+spec:
+  validationActions: [Audit]
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [configmaps]
+  validations:
+    - expression: "has(object.data)"
+      message: "ConfigMaps must hold data."

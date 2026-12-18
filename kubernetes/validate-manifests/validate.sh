@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Validates rendered Kubernetes manifests with kubeconform, pluto and (optionally) the Kyverno CLI.
-# Inputs come from the environment (see action.yml). Writes a job summary, sets the `errors` and
-# `warnings` outputs and exits 1 when any check found an error.
+# Validates rendered manifests with kubeconform, pluto and the Kyverno CLI (inputs: see action.yml).
+# Writes a job summary, sets the errors and warnings outputs and exits 1 on any error.
 set -euo pipefail
 
 : "${BIN_DIR:?BIN_DIR must be set}"
@@ -187,7 +186,7 @@ if [[ -n "$KYVERNO_POLICIES" ]]; then
     # The CLI loads no rules from a file that also holds other kinds, so policies and exceptions go to files of their own.
     yq eval-all 'select(.kind == "ValidatingPolicy" or .kind == "NamespacedValidatingPolicy")' "${policy_files[@]}" > "$policies"
     # Kyverno v1.20 no longer executes the legacy kyverno.io types; checking without them would pass them silently.
-    legacy=$(yq eval-all 'select(.apiVersion == "kyverno.io/*" and (.kind == "ClusterPolicy" or .kind == "Policy")) | .kind + "/" + .metadata.name' "${policy_files[@]}" | grep -v '^---$' || true)
+    legacy=$(yq eval-all 'select((.apiVersion // "" | test("^kyverno\\.io/")) and (.kind == "ClusterPolicy" or .kind == "Policy")) | .kind + "/" + .metadata.name' "${policy_files[@]}" | grep -v '^---$' || true)
     if [[ -n "$legacy" ]]; then
       error "Legacy kyverno.io policies are not supported (Kyverno v1.20 does not execute them), migrate them to ValidatingPolicy: $(echo "$legacy" | paste -sd ',' - | sed 's/,/, /g')"
     fi
@@ -197,13 +196,13 @@ if [[ -n "$KYVERNO_POLICIES" ]]; then
   if [[ ! -s "$policies" ]]; then
     error "kyverno_policies holds no ValidatingPolicy or NamespacedValidatingPolicy."
   else
-    # Each policy's mode: Deny fails the check, Audit or Warn only warns. Keys match the report's policy
-    # field: <name> for cluster-scoped policies, <namespace>/<name> for namespaced ones.
+    # Deny fails the check, Audit or Warn warns. Keys match the report: <namespace>/<name> for a namespaced
+    # policy with a namespace, else <name>; when two policies share a key, Deny wins.
     yq eval-all -o json -I0 '.' "$policies" | jq -s '
       map(select(type == "object" and (.kind == "ValidatingPolicy" or .kind == "NamespacedValidatingPolicy"))
-        | {(if .kind == "NamespacedValidatingPolicy" then "\(.metadata.namespace // "default")/\(.metadata.name)" else .metadata.name end):
-            ((.spec.validationActions // ["Deny"]) | index("Deny") != null)})
-      | add // {}' > "$WORK_DIR/modes.json"
+        | {key: (if .kind == "NamespacedValidatingPolicy" and .metadata.namespace then "\(.metadata.namespace)/\(.metadata.name)" else .metadata.name end),
+           deny: ((.spec.validationActions // ["Deny"]) | index("Deny") != null)})
+      | group_by(.key) | map({(.[0].key): (map(.deny) | any)}) | add // {}' > "$WORK_DIR/modes.json"
 
     exception_args=()
     [[ -s "$exceptions" ]] && exception_args=(--exception "$exceptions")
@@ -218,13 +217,13 @@ if [[ -n "$KYVERNO_POLICIES" ]]; then
 
     # The JSON report does not say how many rules the CLI loaded, so count them in a text-mode run on one Pod.
     printf 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: rule-count-probe\n  namespace: default\nspec:\n  containers:\n    - name: probe\n      image: probe\n' > "$WORK_DIR/probe-pod.yaml"
-    rules=$("$BIN_DIR/kyverno" apply "$policies" --resource "$WORK_DIR/probe-pod.yaml" 2>&1 \
-      | grep -oE 'Applying [0-9]+ policy rule' | grep -oE '[0-9]+' | head -1 || true)
+    "$BIN_DIR/kyverno" apply "$policies" --resource "$WORK_DIR/probe-pod.yaml" > "$WORK_DIR/probe.log" 2>&1 || true
+    rules=$(grep -oE 'Applying [0-9]+ policy rule' "$WORK_DIR/probe.log" | grep -oE '[0-9]+' | head -1 || true)
     if ! jq -e '.summary' "$report" >/dev/null 2>&1; then
       error "The Kyverno CLI produced no report: $(head -c 500 "$WORK_DIR/kyverno.log")"
     elif [[ "${rules:-0}" -eq 0 ]]; then
       # A policy kind the CLI does not support is skipped silently; treat that as a failed check, not a pass.
-      error "The Kyverno CLI applied no policy rules; check that its version supports the policies' apiVersion."
+      error "The Kyverno CLI applied no policy rules; check that its version supports the policies' apiVersion: $(head -c 500 "$WORK_DIR/probe.log")"
     else
       enforced=0 audited=0 failed=0
       while IFS=$'\x1f' read -r result policy rule resources msg; do
