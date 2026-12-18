@@ -1,0 +1,19 @@
+# Kyverno v1.20 no longer executes kyverno.io ClusterPolicy; the action must reject it instead of skipping it.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: legacy-require-labels
+spec:
+  rules:
+    - name: require-team-label
+      match:
+        any:
+          - resources:
+              kinds: [Deployment]
+      validate:
+        failureAction: Enforce
+        message: "Deployments must carry a team label."
+        pattern:
+          metadata:
+            labels:
+              team: "?*"

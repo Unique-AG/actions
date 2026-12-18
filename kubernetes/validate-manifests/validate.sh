@@ -1,0 +1,325 @@
+#!/usr/bin/env bash
+# Validates rendered manifests with kubeconform, pluto and the Kyverno CLI (inputs: see action.yml).
+# Writes a job summary, sets the errors and warnings outputs and exits 1 on any error.
+set -euo pipefail
+
+: "${BIN_DIR:?BIN_DIR must be set}"
+: "${WORK_DIR:?WORK_DIR must be set}"
+: "${MANIFESTS:?the manifests input is required}"
+: "${KUBERNETES_VERSIONS:?the kubernetes_versions input is required}"
+SCHEMA_LOCATIONS="${SCHEMA_LOCATIONS:-}"
+FAIL_ON_MISSING_SCHEMAS="${FAIL_ON_MISSING_SCHEMAS:-false}"
+KYVERNO_POLICIES="${KYVERNO_POLICIES:-}"
+SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
+OUTPUT="${GITHUB_OUTPUT:-/dev/null}"
+
+# Built-in Kubernetes schemas (kubeconform's default source) and third-party CRD schemas, each pinned to one commit.
+K8S_SCHEMAS_BASE='https://raw.githubusercontent.com/yannh/kubernetes-json-schema/e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1'
+K8S_SCHEMAS="$K8S_SCHEMAS_BASE"'/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json'
+# Whether a document is only a Helm test hook: every helm.sh/hook event is test (or test-success/test-failure).
+HELM_TEST='((.metadata.annotations."helm.sh/hook" // "") | test("^ *test(-success|-failure)? *(, *test(-success|-failure)? *)*$"))'
+CRD_GVK='apiextensions.k8s.io/v1/CustomResourceDefinition'
+CRDS_CATALOG='https://raw.githubusercontent.com/datreeio/CRDs-catalog/a156431e79b70bc42c4a280a90abc1d5f1045e69/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+
+errors=0
+warnings=0
+# Escapes a message as GitHub requires, so a line break in a file name cannot start a new workflow command.
+escape() { local s="$*"; s="${s//'%'/%25}"; s="${s//$'\r'/%0D}"; printf '%s' "${s//$'\n'/%0A}"; }
+error() { echo "::error::$(escape "$*")"; errors=$((errors + 1)); }
+warning() { echo "::warning::$(escape "$*")"; warnings=$((warnings + 1)); }
+
+finish() {
+  echo "files=${n:-0}" >> "$OUTPUT"
+  echo "errors=$errors" >> "$OUTPUT"
+  echo "warnings=$warnings" >> "$OUTPUT"
+  {
+    echo
+    if [[ $errors -gt 0 ]]; then
+      echo "**$errors error(s), $warnings warning(s).**"
+    else
+      echo "**No errors, $warnings warning(s).**"
+    fi
+  } >> "$SUMMARY"
+  echo "Validation finished: $errors error(s), $warnings warning(s)."
+  [[ $errors -eq 0 ]]
+}
+
+for tool in jq yq; do
+  command -v "$tool" >/dev/null || { echo "::error::$tool is required on the runner."; exit 1; }
+done
+yq --version 2>&1 | grep -q 'mikefarah' || { echo "::error::yq must be mikefarah/yq v4."; exit 1; }
+
+# A built-in API group is the core group (apiVersion without a slash), a group without a dot, or *.k8s.io.
+# A missing schema for one of these means the API is not served by that Kubernetes version.
+builtin_api() {
+  local api="$1" group
+  [[ "$api" != */* ]] && return 0
+  group="${api%/*}"
+  [[ "$group" != *.* || "$group" == *.k8s.io ]]
+}
+
+# inside <path> <dir>: whether path lies under dir (everything lies under /).
+inside() { [[ "$2" == / || "$1" == "$2"/* ]]; }
+
+# expand <space-separated paths> <out file>: lists every YAML file NUL-delimited, failing on a missing path.
+# Links inside a directory are followed but must resolve within that directory or the workspace.
+expand() {
+  local p f dir real root walk
+  local -a paths
+  root=$(realpath "${GITHUB_WORKSPACE:-$PWD}")
+  walk="$WORK_DIR/walk"
+  : > "$2"
+  # Split on spaces without glob expansion: a listed path is taken literally.
+  read -r -a paths <<< "$1"
+  for p in "${paths[@]}"; do
+    if [[ -d "$p" ]]; then
+      dir=$(realpath "$p")
+      # Walk into files first so a find that fails partway fails the check instead of returning a partial list.
+      if ! find -L "$p" -type l \( -name '*.yaml' -o -name '*.yml' \) -print0 > "$walk.links" 2> "$walk.log" \
+        || ! find -L "$p" -type f \( -name '*.yaml' -o -name '*.yml' \) -print0 > "$walk.files" 2>> "$walk.log"; then
+        show_log "find errors in $p" "$walk.log"
+        error "Could not list every file under $p: $(head -c 500 "$walk.log")"
+        continue
+      fi
+      while IFS= read -r -d '' f; do error "Broken symlink $f."; done < "$walk.links"
+      while IFS= read -r -d '' f; do
+        real=$(realpath "$f")
+        if ! inside "$real" "$dir" && ! inside "$real" "$root"; then
+          error "$f links to $real, outside $p and the workspace."
+          continue
+        fi
+        printf '%s\0' "$f" >> "$2"
+      done < <(sort -z "$walk.files")
+    elif [[ -f "$p" ]]; then
+      printf '%s\0' "$p" >> "$2"
+    else
+      error "Path $p does not exist."
+    fi
+  done
+}
+
+# show_log <title> <file>: prints a tool's full output in a collapsed group of the job log.
+show_log() {
+  [[ -s "$2" ]] || return 0
+  echo "::group::$1"
+  cat "$2"
+  echo
+  echo "::endgroup::"
+}
+
+rm -rf "$WORK_DIR"
+mkdir -p "$WORK_DIR/manifests"
+echo "## Kubernetes manifest validation" >> "$SUMMARY"
+
+expand "$MANIFESTS" "$WORK_DIR/files.txt"
+[[ $errors -eq 0 ]] || { finish; exit 1; }
+if [[ ! -s "$WORK_DIR/files.txt" ]]; then
+  echo "::notice::No manifests to check."
+  echo "No manifests to check." >> "$SUMMARY"
+  finish
+  exit 0
+fi
+# One flat copy for kubeconform and pluto, and one with null fields dropped for Kyverno.
+mkdir -p "$WORK_DIR/kyverno-manifests"
+n=0
+while IFS= read -r -d '' f; do
+  n=$((n + 1))
+  # A sanitized name keeps separators and line breaks out of the tools' report records.
+  safe="${f##*/}"
+  safe="${safe//[^A-Za-z0-9._-]/_}"
+  name="$(printf '%05d' "$n")-${safe}"
+  staged="$WORK_DIR/manifests/$name"
+  # Leave out Helm test hooks, which only `helm test` creates. A file yq cannot parse is staged
+  # as is, so kubeconform reports it.
+  if ! tests=$(yq -N "select($HELM_TEST) | .kind + \"/\" + (.metadata.name // \"\")" "$f" 2>/dev/null); then
+    cp "$f" "$staged"
+    cp "$f" "$WORK_DIR/kyverno-manifests/$name"
+    continue
+  fi
+  if [[ -n "$tests" ]]; then
+    echo "$tests" >> "$WORK_DIR/helm-tests.txt"
+    yq "select($HELM_TEST | not)" "$f" > "$staged"
+  else
+    cp "$f" "$staged"
+  fi
+  # Kyverno sees objects as the API server stores them: null fields (charts often render empty
+  # keys) are dropped on admission. kubeconform keeps them, so an unknown field still fails.
+  yq 'del(.. | select(tag == "!!null" and parent | tag == "!!map"))' "$staged" > "$WORK_DIR/kyverno-manifests/$name"
+done < "$WORK_DIR/files.txt"
+echo "Checking $n file(s)."
+if [[ -s "$WORK_DIR/helm-tests.txt" ]]; then
+  {
+    echo
+    echo "Not checked, Helm test hooks (only \`helm test\` creates them): $(sort -u "$WORK_DIR/helm-tests.txt" | sed 's/^/`/; s/$/`/' | paste -sd ',' - | sed 's/,/, /g')"
+  } >> "$SUMMARY"
+fi
+
+versions=()
+for v in $KUBERNETES_VERSIONS; do
+  v="${v#v}"
+  [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { error "Kubernetes version '$v' is not X.Y.Z."; continue; }
+  versions+=("$v")
+done
+[[ ${#versions[@]} -gt 0 ]] || error "kubernetes_versions lists no valid version."
+[[ $errors -eq 0 ]] || { finish; exit 1; }
+mapfile -t versions < <(printf '%s\n' "${versions[@]}" | sort -uV)
+newest="${versions[-1]}"
+
+# --- Schemas -------------------------------------------------------------------------------------
+{
+  echo
+  echo "### Schemas (kubeconform)"
+} >> "$SUMMARY"
+not_checked="$WORK_DIR/not-checked.txt"
+: > "$not_checked"
+for v in "${versions[@]}"; do
+  # Without built-in schemas for this version, every built-in kind would look unserved; report that once instead.
+  probe="$K8S_SCHEMAS_BASE/v${v}-standalone-strict/configmap-v1.json"
+  if ! curl -fsS --retry 3 -o /dev/null "$probe" 2>"$WORK_DIR/probe.log"; then
+    show_log "Schema probe for Kubernetes $v" "$WORK_DIR/probe.log"
+    error "No Kubernetes $v schemas in the pinned schema set ($(head -c 200 "$WORK_DIR/probe.log")); pick a released patch version or bump the pin."
+    continue
+  fi
+  # The schema set has no standalone CRD schema in any version (JSONSchemaProps is recursive), so v1 CRDs are skipped.
+  args=(-strict -summary -verbose -output json -kubernetes-version "$v" -skip "$CRD_GVK" -schema-location "$K8S_SCHEMAS" -schema-location "$CRDS_CATALOG")
+  while IFS= read -r loc; do
+    [[ -n "$loc" ]] && args+=(-schema-location "$loc")
+  done <<< "$SCHEMA_LOCATIONS"
+  [[ "$FAIL_ON_MISSING_SCHEMAS" == "true" ]] || args+=(-ignore-missing-schemas)
+
+  report="$WORK_DIR/kubeconform-$v.json"
+  "$BIN_DIR/kubeconform" "${args[@]}" "$WORK_DIR/manifests" > "$report" || true
+  if ! jq -e '.resources' "$report" >/dev/null 2>&1; then
+    error "kubeconform produced no report for Kubernetes $v: $(head -c 500 "$report")"
+    continue
+  fi
+
+  while IFS=$'\x1f' read -r status file kind name api msg; do
+    case "$status" in
+      statusInvalid | statusError)
+        error "Kubernetes $v: $kind $name ($api) in $(basename "$file"): $msg" ;;
+      statusSkipped)
+        if [[ "$api/$kind" != "$CRD_GVK" ]] && builtin_api "$api"; then
+          error "Kubernetes $v does not serve $api $kind ($name in $(basename "$file"))."
+        else
+          echo "$api $kind" >> "$not_checked"
+        fi ;;
+    esac
+  done < <(jq -r '.resources[] | [.status, .filename, .kind, .name, .version, (.msg // "" | gsub("[\t\n\u001f]"; " "))] | map(tostring) | join("\u001f")' "$report")
+
+  jq -r --arg v "$v" '"- Kubernetes \($v): \(.summary.valid) valid, \(.summary.invalid) invalid, \(.summary.errors) errors, \(.summary.skipped) without a schema"' "$report" >> "$SUMMARY"
+done
+if [[ -s "$not_checked" ]]; then
+  {
+    echo
+    echo "Not checked, no schema found: $(sort -u "$not_checked" | sed 's/^/`/; s/$/`/' | paste -sd ',' - | sed 's/,/, /g')"
+  } >> "$SUMMARY"
+fi
+
+# --- Removed and deprecated APIs -----------------------------------------------------------------
+{
+  echo
+  echo "### Removed and deprecated APIs (pluto, Kubernetes $newest)"
+} >> "$SUMMARY"
+pluto_out="$WORK_DIR/pluto.json"
+"$BIN_DIR/pluto" detect-files -d "$WORK_DIR/manifests" --target-versions "k8s=v$newest" -o json > "$pluto_out" 2> "$WORK_DIR/pluto.log" || true
+show_log "pluto stderr" "$WORK_DIR/pluto.log"
+if jq -e '.items' "$pluto_out" >/dev/null 2>&1; then
+  removed=0 deprecated=0
+  while IFS=$'\x1f' read -r state name file api kind replacement; do
+    if [[ "$state" == removed ]]; then
+      error "$api $kind ($name in $(basename "$file")) is removed in Kubernetes $newest; use $replacement."
+      removed=$((removed + 1))
+    else
+      warning "$api $kind ($name in $(basename "$file")) is deprecated in Kubernetes $newest; use $replacement."
+      deprecated=$((deprecated + 1))
+    fi
+  done < <(jq -r '.items[] | [(if .removed then "removed" else "deprecated" end), .name, .filePath, .api.version, .api.kind, (.api["replacement-api"] // "its replacement")] | map(tostring) | join("\u001f")' "$pluto_out")
+  echo "- $removed removed, $deprecated deprecated" >> "$SUMMARY"
+elif jq -e 'has("target-versions")' "$pluto_out" >/dev/null 2>&1; then
+  echo "- None" >> "$SUMMARY"
+else
+  error "pluto produced no report: $(head -c 500 "$pluto_out" "$WORK_DIR/pluto.log")"
+fi
+
+# --- Kyverno policies ----------------------------------------------------------------------------
+if [[ -n "$KYVERNO_POLICIES" ]]; then
+  {
+    echo
+    echo "### Kyverno policies"
+  } >> "$SUMMARY"
+  expand "$KYVERNO_POLICIES" "$WORK_DIR/policy-files.txt"
+  policies="$WORK_DIR/policies.yaml"
+  exceptions="$WORK_DIR/exceptions.yaml"
+  : > "$policies"
+  : > "$exceptions"
+  if [[ -s "$WORK_DIR/policy-files.txt" ]]; then
+    mapfile -d '' -t policy_files < "$WORK_DIR/policy-files.txt"
+    # The CLI loads no rules from a file that also holds other kinds, so policies and exceptions go to files of their own.
+    yq eval-all 'select(.kind == "ValidatingPolicy" or .kind == "NamespacedValidatingPolicy")' "${policy_files[@]}" > "$policies"
+    # Kyverno v1.20 no longer executes the legacy kyverno.io types; checking without them would pass them silently.
+    legacy=$(yq eval-all 'select((.apiVersion // "" | test("^kyverno\\.io/")) and (.kind == "ClusterPolicy" or .kind == "Policy")) | .kind + "/" + .metadata.name' "${policy_files[@]}" | grep -v '^---$' || true)
+    if [[ -n "$legacy" ]]; then
+      error "Legacy kyverno.io policies are not supported (Kyverno v1.20 does not execute them), migrate them to ValidatingPolicy: $(echo "$legacy" | paste -sd ',' - | sed 's/,/, /g')"
+    fi
+    yq eval-all 'select(.kind == "PolicyException")' "${policy_files[@]}" > "$exceptions"
+  fi
+
+  if [[ ! -s "$policies" ]]; then
+    error "kyverno_policies holds no ValidatingPolicy or NamespacedValidatingPolicy."
+  else
+    # Deny fails the check, Audit or Warn warns. Keys match the report: <namespace>/<name> for a namespaced
+    # policy with a namespace, else <name>; when two policies share a key, Deny wins.
+    yq eval-all -o json -I0 '.' "$policies" | jq -s '
+      map(select(type == "object" and (.kind == "ValidatingPolicy" or .kind == "NamespacedValidatingPolicy"))
+        | {key: (if .kind == "NamespacedValidatingPolicy" and .metadata.namespace then "\(.metadata.namespace)/\(.metadata.name)" else .metadata.name end),
+           deny: ((.spec.validationActions // ["Deny"]) | index("Deny") != null)})
+      | group_by(.key) | map({(.[0].key): (map(.deny) | any)}) | add // {}' > "$WORK_DIR/modes.json"
+
+    exception_args=()
+    [[ -s "$exceptions" ]] && exception_args=(--exception "$exceptions")
+    report="$WORK_DIR/kyverno.json"
+    "$BIN_DIR/kyverno" apply "$policies" --resource "$WORK_DIR/kyverno-manifests" ${exception_args[@]+"${exception_args[@]}"} \
+      --policy-report --output-format json > "$WORK_DIR/kyverno-raw.txt" 2> "$WORK_DIR/kyverno.log" || true
+    # Namespaced policies add their own report after a --- separator; merge every document into one.
+    yq eval-all -o json -I0 '.' "$WORK_DIR/kyverno-raw.txt" 2>> "$WORK_DIR/kyverno.log" \
+      | jq -s 'map(select(type == "object" and has("summary"))) | if length == 0 then empty else
+          {summary: (map(.summary) | reduce .[] as $s ({}; reduce ($s | keys[]) as $k (.; .[$k] += $s[$k]))),
+           results: (map(.results // []) | add)} end' > "$report" 2>> "$WORK_DIR/kyverno.log" || true
+    show_log "Kyverno CLI stderr" "$WORK_DIR/kyverno.log"
+
+    # The JSON report does not say how many rules the CLI loaded, so count them in a text-mode run on one Pod.
+    printf 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: rule-count-probe\n  namespace: default\nspec:\n  containers:\n    - name: probe\n      image: probe\n' > "$WORK_DIR/probe-pod.yaml"
+    "$BIN_DIR/kyverno" apply "$policies" --resource "$WORK_DIR/probe-pod.yaml" > "$WORK_DIR/probe.log" 2>&1 || true
+    rules=$(grep -oE 'Applying [0-9]+ policy rule' "$WORK_DIR/probe.log" | grep -oE '[0-9]+' | head -1 || true)
+    [[ "${rules:-0}" -gt 0 ]] || show_log "Kyverno CLI rule-count probe" "$WORK_DIR/probe.log"
+    if ! jq -e '.summary' "$report" >/dev/null 2>&1; then
+      error "The Kyverno CLI produced no report: $(head -c 500 "$WORK_DIR/kyverno.log")"
+    elif [[ "${rules:-0}" -eq 0 ]]; then
+      # A policy kind the CLI does not support is skipped silently; treat that as a failed check, not a pass.
+      error "The Kyverno CLI applied no policy rules; check that its version supports the policies' apiVersion: $(head -c 500 "$WORK_DIR/probe.log")"
+    else
+      enforced=0 audited=0 failed=0
+      while IFS=$'\x1f' read -r result policy rule resources msg; do
+        case "$result" in
+          fail | warn)
+            if jq -e --arg p "$policy" 'if has($p) then .[$p] else true end' "$WORK_DIR/modes.json" >/dev/null; then
+              error "Kyverno policy $policy denies $resources: $msg"
+              enforced=$((enforced + 1))
+            else
+              warning "Kyverno policy $policy (audit) flags $resources: $msg"
+              audited=$((audited + 1))
+            fi ;;
+          error)
+            error "Kyverno policy $policy could not evaluate $resources: $msg"
+            failed=$((failed + 1)) ;;
+        esac
+      done < <(jq -r '.results[]? | select(.result == "fail" or .result == "warn" or .result == "error") |
+        [.result, .policy, (.rule // ""), ([.resources[]? | "\(.kind)/\(if .namespace then .namespace + "/" else "" end)\(.name)"] | join(", ")), (.message // "" | gsub("[\t\n\u001f]"; " "))] | map(tostring) | join("\u001f")' "$report")
+      jq -r --arg r "$rules" --argjson e "${#exception_args[@]}" '"- \($r) rules, \(if $e > 0 then "exceptions applied" else "no exceptions" end): \(.summary.pass // 0) pass, \(.summary.skip // 0) skip, \(.summary.fail // 0) fail, \(.summary.warn // 0) warn, \(.summary.error // 0) error"' "$report" >> "$SUMMARY"
+      echo "- $enforced violation(s) of enforced policies, $audited of audit-only policies, $failed evaluation error(s)" >> "$SUMMARY"
+    fi
+  fi
+fi
+
+finish
