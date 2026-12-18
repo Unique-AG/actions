@@ -124,7 +124,7 @@ for v in "${versions[@]}"; do
     continue
   fi
 
-  while IFS=$'\t' read -r status file kind name api msg; do
+  while IFS=$'\x1f' read -r status file kind name api msg; do
     case "$status" in
       statusInvalid | statusError)
         error "Kubernetes $v: $kind $name ($api) in $(basename "$file"): $msg" ;;
@@ -135,7 +135,7 @@ for v in "${versions[@]}"; do
           echo "$api $kind" >> "$not_checked"
         fi ;;
     esac
-  done < <(jq -r '.resources[] | [.status, .filename, .kind, .name, .version, (.msg // "" | gsub("[\t\n]"; " "))] | @tsv' "$report")
+  done < <(jq -r '.resources[] | [.status, .filename, .kind, .name, .version, (.msg // "" | gsub("[\t\n\u001f]"; " "))] | map(tostring) | join("\u001f")' "$report")
 
   jq -r --arg v "$v" '"- Kubernetes \($v): \(.summary.valid) valid, \(.summary.invalid) invalid, \(.summary.errors) errors, \(.summary.skipped) without a schema"' "$report" >> "$SUMMARY"
 done
@@ -155,7 +155,7 @@ pluto_out="$WORK_DIR/pluto.json"
 "$BIN_DIR/pluto" detect-files -d "$WORK_DIR/manifests" --target-versions "k8s=v$newest" -o json > "$pluto_out" 2> "$WORK_DIR/pluto.log" || true
 if jq -e '.items' "$pluto_out" >/dev/null 2>&1; then
   removed=0 deprecated=0
-  while IFS=$'\t' read -r state name file api kind replacement; do
+  while IFS=$'\x1f' read -r state name file api kind replacement; do
     if [[ "$state" == removed ]]; then
       error "$api $kind ($name in $(basename "$file")) is removed in Kubernetes $newest; use $replacement."
       removed=$((removed + 1))
@@ -163,7 +163,7 @@ if jq -e '.items' "$pluto_out" >/dev/null 2>&1; then
       warning "$api $kind ($name in $(basename "$file")) is deprecated in Kubernetes $newest; use $replacement."
       deprecated=$((deprecated + 1))
     fi
-  done < <(jq -r '.items[] | [(if .removed then "removed" else "deprecated" end), .name, .filePath, .api.version, .api.kind, (.api["replacement-api"] // "its replacement")] | @tsv' "$pluto_out")
+  done < <(jq -r '.items[] | [(if .removed then "removed" else "deprecated" end), .name, .filePath, .api.version, .api.kind, (.api["replacement-api"] // "its replacement")] | map(tostring) | join("\u001f")' "$pluto_out")
   echo "- $removed removed, $deprecated deprecated" >> "$SUMMARY"
 elif jq -e 'has("target-versions")' "$pluto_out" >/dev/null 2>&1; then
   echo "- None" >> "$SUMMARY"
@@ -185,27 +185,28 @@ if [[ -n "$KYVERNO_POLICIES" ]]; then
   if [[ -s "$WORK_DIR/policy-files.txt" ]]; then
     mapfile -t policy_files < "$WORK_DIR/policy-files.txt"
     # The CLI loads no rules from a file that also holds other kinds, so policies and exceptions go to files of their own.
-    yq eval-all 'select(.kind == "ValidatingPolicy" or .kind == "NamespacedValidatingPolicy" or .kind == "ClusterPolicy" or .kind == "Policy")' "${policy_files[@]}" > "$policies"
+    yq eval-all 'select(.kind == "ValidatingPolicy" or .kind == "NamespacedValidatingPolicy")' "${policy_files[@]}" > "$policies"
+    # Kyverno v1.20 no longer executes the legacy kyverno.io types; checking without them would pass them silently.
+    legacy=$(yq eval-all 'select(.apiVersion == "kyverno.io/*" and (.kind == "ClusterPolicy" or .kind == "Policy")) | .kind + "/" + .metadata.name' "${policy_files[@]}" | grep -v '^---$' || true)
+    if [[ -n "$legacy" ]]; then
+      error "Legacy kyverno.io policies are not supported (Kyverno v1.20 does not execute them), migrate them to ValidatingPolicy: $(echo "$legacy" | paste -sd ',' - | sed 's/,/, /g')"
+    fi
     yq eval-all 'select(.kind == "PolicyException")' "${policy_files[@]}" > "$exceptions"
   fi
 
   if [[ ! -s "$policies" ]]; then
-    error "kyverno_policies holds no ValidatingPolicy, NamespacedValidatingPolicy, ClusterPolicy or Policy."
+    error "kyverno_policies holds no ValidatingPolicy or NamespacedValidatingPolicy."
   else
-    # Each policy's mode: Deny / Enforce fails the check, anything else (Audit, Warn) only warns.
+    # Each policy's mode: Deny fails the check, Audit or Warn only warns.
     yq eval-all -o json -I0 '.' "$policies" | jq -s '
-      map(select(type == "object")) |
-      (map(select(.kind == "ValidatingPolicy" or .kind == "NamespacedValidatingPolicy")
+      map(select(type == "object" and (.kind == "ValidatingPolicy" or .kind == "NamespacedValidatingPolicy"))
         | {(.metadata.name): ((.spec.validationActions // ["Deny"]) | index("Deny") != null)})
-      + map(select(.kind == "ClusterPolicy" or .kind == "Policy")
-        | {(.metadata.name): ([.spec.validationFailureAction, (.spec.rules[]?.validate.failureAction)]
-            | map(select(. != null) | ascii_downcase) | index("enforce") != null)}))
       | add // {}' > "$WORK_DIR/modes.json"
 
     exception_args=()
     [[ -s "$exceptions" ]] && exception_args=(--exception "$exceptions")
     report="$WORK_DIR/kyverno.json"
-    "$BIN_DIR/kyverno" apply "$policies" --resource "$WORK_DIR/manifests" "${exception_args[@]}" \
+    "$BIN_DIR/kyverno" apply "$policies" --resource "$WORK_DIR/manifests" ${exception_args[@]+"${exception_args[@]}"} \
       --policy-report --output-format json > "$report" 2> "$WORK_DIR/kyverno.log" || true
 
     # The JSON report does not say how many rules the CLI loaded, so count them in a text-mode run on one Pod.
@@ -219,7 +220,7 @@ if [[ -n "$KYVERNO_POLICIES" ]]; then
       error "The Kyverno CLI applied no policy rules; check that its version supports the policies' apiVersion."
     else
       enforced=0 audited=0 failed=0
-      while IFS=$'\t' read -r result policy resources msg; do
+      while IFS=$'\x1f' read -r result policy rule resources msg; do
         case "$result" in
           fail)
             if jq -e --arg p "$policy" 'if has($p) then .[$p] else true end' "$WORK_DIR/modes.json" >/dev/null; then
@@ -234,7 +235,7 @@ if [[ -n "$KYVERNO_POLICIES" ]]; then
             failed=$((failed + 1)) ;;
         esac
       done < <(jq -r '.results[]? | select(.result == "fail" or .result == "error") |
-        [.result, .policy, ([.resources[]? | "\(.kind)/\(if .namespace then .namespace + "/" else "" end)\(.name)"] | join(", ")), (.message // "" | gsub("[\t\n]"; " "))] | @tsv' "$report")
+        [.result, .policy, (.rule // ""), ([.resources[]? | "\(.kind)/\(if .namespace then .namespace + "/" else "" end)\(.name)"] | join(", ")), (.message // "" | gsub("[\t\n\u001f]"; " "))] | map(tostring) | join("\u001f")' "$report")
       jq -r --arg r "$rules" --argjson e "${#exception_args[@]}" '"- \($r) rules, \(if $e > 0 then "exceptions applied" else "no exceptions" end): \(.summary.pass) pass, \(.summary.skip) skip, \(.summary.fail) fail, \(.summary.error) error"' "$report" >> "$SUMMARY"
       echo "- $enforced violation(s) of enforced policies, $audited of audit-only policies, $failed evaluation error(s)" >> "$SUMMARY"
     fi
