@@ -8,7 +8,7 @@ Checks rendered Kubernetes manifests in CI, so a broken manifest fails the pull 
 | Removed and deprecated APIs | [pluto](https://github.com/FairwindsOps/pluto) | APIs removed in the newest listed version | APIs deprecated in it |
 | Kyverno policies (optional) | [Kyverno CLI](https://kyverno.io/docs/kyverno-cli/) | Violations of `Deny` policies; evaluation errors; a policy set the CLI loads no rules from; legacy `kyverno.io` ClusterPolicy / Policy | Violations of `Audit` / `Warn` policies |
 
-Schemas for third-party CRDs come from a pinned commit of the [datreeio CRDs catalog](https://github.com/datreeio/CRDs-catalog). Kinds without a schema are listed in the job summary as not checked; set `fail_on_missing_schemas: true` to fail on them instead, or add your own schemas with `schema_locations`.
+Built-in schemas come from a pinned commit of [yannh/kubernetes-json-schema](https://github.com/yannh/kubernetes-json-schema) (kubeconform's default source), and third-party CRD schemas from a pinned commit of the [datreeio CRDs catalog](https://github.com/datreeio/CRDs-catalog). Kinds without a schema are listed in the job summary as not checked; set `fail_on_missing_schemas: true` to fail on them instead, or add your own schemas with `schema_locations`.
 
 ## Usage
 
@@ -55,4 +55,4 @@ A Linux runner (amd64 or arm64) with bash 4+, `curl`, `jq` and [mikefarah/yq](ht
 
 ## Tool versions
 
-`install.sh` pins kubeconform, pluto and the Kyverno CLI with their SHA-256 and refuses an archive that does not match. Keep the Kyverno CLI on the version your clusters run: an older CLI loads no rules from newer policy APIs (the action fails when that happens). To bump a tool, change its version and both checksums in `install.sh`, taken from the release's checksums file.
+`install.sh` pins kubeconform, pluto and the Kyverno CLI with their SHA-256 and refuses an archive that does not match. Keep the Kyverno CLI on the version your clusters run: an older CLI loads no rules from newer policy APIs (the action fails when that happens). To bump a tool, change its version and both checksums in `install.sh`, taken from the release's checksums file. The two schema pins (`K8S_SCHEMAS_BASE`, `CRDS_CATALOG`) live in `validate.sh`; move `K8S_SCHEMAS_BASE` forward when you list a Kubernetes version it does not have yet.

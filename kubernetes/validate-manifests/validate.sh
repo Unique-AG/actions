@@ -13,7 +13,9 @@ KYVERNO_POLICIES="${KYVERNO_POLICIES:-}"
 SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 OUTPUT="${GITHUB_OUTPUT:-/dev/null}"
 
-# Schemas for third-party CRDs (Cilium, Argo CD, Kyverno, cert-manager, Crossplane, ...), pinned to one commit.
+# Built-in Kubernetes schemas (kubeconform's default source) and third-party CRD schemas, each pinned to one commit.
+K8S_SCHEMAS_BASE='https://raw.githubusercontent.com/yannh/kubernetes-json-schema/e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1'
+K8S_SCHEMAS="$K8S_SCHEMAS_BASE"'/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json'
 CRDS_CATALOG='https://raw.githubusercontent.com/datreeio/CRDs-catalog/a156431e79b70bc42c4a280a90abc1d5f1045e69/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
 errors=0
@@ -108,12 +110,12 @@ not_checked="$WORK_DIR/not-checked.txt"
 : > "$not_checked"
 for v in "${versions[@]}"; do
   # Without built-in schemas for this version, every built-in kind would look unserved; report that once instead.
-  probe="https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v${v}-standalone-strict/configmap-v1.json"
+  probe="$K8S_SCHEMAS_BASE/v${v}-standalone-strict/configmap-v1.json"
   if ! curl -fsS --retry 3 -o /dev/null "$probe" 2>"$WORK_DIR/probe.log"; then
-    error "No Kubernetes $v schemas at the default kubeconform location ($(head -c 200 "$WORK_DIR/probe.log")); pick a released patch version."
+    error "No Kubernetes $v schemas in the pinned schema set ($(head -c 200 "$WORK_DIR/probe.log")); pick a released patch version or bump the pin."
     continue
   fi
-  args=(-strict -summary -verbose -output json -kubernetes-version "$v" -schema-location default -schema-location "$CRDS_CATALOG")
+  args=(-strict -summary -verbose -output json -kubernetes-version "$v" -schema-location "$K8S_SCHEMAS" -schema-location "$CRDS_CATALOG")
   while IFS= read -r loc; do
     [[ -n "$loc" ]] && args+=(-schema-location "$loc")
   done <<< "$SCHEMA_LOCATIONS"

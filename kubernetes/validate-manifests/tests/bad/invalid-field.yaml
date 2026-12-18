@@ -15,5 +15,5 @@ spec:
       securityContext: {runAsNonRoot: true}
       containers:
         - name: invalid
-          image: registry.example.com/invalid:1.0.0
+          image: registry.example.com/invalid:1.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
           securityContext: {readOnlyRootFilesystem: true}

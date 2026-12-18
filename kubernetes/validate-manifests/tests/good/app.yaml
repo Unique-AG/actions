@@ -15,7 +15,7 @@ spec:
       securityContext: {runAsNonRoot: true}
       containers:
         - name: app
-          image: registry.example.com/app:1.0.0
+          image: registry.example.com/app:1.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
           securityContext: {readOnlyRootFilesystem: true}
 ---
 apiVersion: v1
@@ -45,7 +45,7 @@ spec:
     spec:
       containers:
         - name: legacy
-          image: registry.example.com/legacy:1.0.0
+          image: registry.example.com/legacy:1.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
           securityContext: {readOnlyRootFilesystem: true}
 ---
 apiVersion: v1

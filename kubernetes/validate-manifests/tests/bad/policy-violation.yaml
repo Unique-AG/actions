@@ -13,4 +13,4 @@ spec:
     spec:
       containers:
         - name: root
-          image: registry.example.com/root:1.0.0
+          image: registry.example.com/root:1.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
