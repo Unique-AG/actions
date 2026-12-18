@@ -35,7 +35,7 @@ Validate each cluster against its own policy set: exceptions and modes differ pe
 
 | Input | Required | Description |
 |---|---|---|
-| `manifests` | yes | Space-separated files or directories of rendered manifests; directories are searched for `*.yaml` / `*.yml`, following symlinks (a broken one fails). A path that does not exist fails the action; existing paths without YAML files pass with a notice, since a change may render nothing. |
+| `manifests` | yes | Space-separated files or directories of rendered manifests; directories are searched for `*.yaml` / `*.yml`, following symlinks (a broken one fails). A path that does not exist fails the action. If no listed path holds a YAML file, the action passes with a notice, since a change may render nothing. A symlink inside a directory must resolve within that directory or the workspace. |
 | `kubernetes_versions` | yes | Space-separated `X.Y.Z` versions the manifests must work on, e.g. the oldest and newest cluster version. |
 | `schema_locations` | no | Extra kubeconform schema locations, one per line. |
 | `fail_on_missing_schemas` | no | `true` also fails on non-built-in kinds without a schema. Default `false`. Built-in APIs a listed Kubernetes version does not serve always fail. |

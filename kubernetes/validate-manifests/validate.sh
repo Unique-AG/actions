@@ -53,21 +53,42 @@ builtin_api() {
   [[ "$group" != *.* || "$group" == *.k8s.io ]]
 }
 
-# expand <space-separated paths> <out file>: lists every YAML file, failing on a path that does not exist.
+# inside <path> <dir>: whether path lies under dir (everything lies under /).
+inside() { [[ "$2" == / || "$1" == "$2"/* ]]; }
+
+# expand <space-separated paths> <out file>: lists every YAML file NUL-delimited, failing on a missing path.
+# Links inside a directory are followed but must resolve within that directory or the workspace.
 expand() {
-  local p
+  local p f dir real root
+  root=$(realpath "${GITHUB_WORKSPACE:-$PWD}")
   : > "$2"
   for p in $1; do
     if [[ -d "$p" ]]; then
-      # Follow symlinks so linked files are checked too; a dangling one fails instead of being skipped.
-      while IFS= read -r broken; do error "Broken symlink $broken."; done < <(find -L "$p" -type l \( -name '*.yaml' -o -name '*.yml' \))
-      find -L "$p" -type f \( -name '*.yaml' -o -name '*.yml' \) | sort >> "$2"
+      dir=$(realpath "$p")
+      while IFS= read -r -d '' f; do error "Broken symlink $f."; done < <(find -L "$p" -type l \( -name '*.yaml' -o -name '*.yml' \) -print0)
+      while IFS= read -r -d '' f; do
+        real=$(realpath "$f")
+        if ! inside "$real" "$dir" && ! inside "$real" "$root"; then
+          error "$f links to $real, outside $p and the workspace."
+          continue
+        fi
+        printf '%s\0' "$f" >> "$2"
+      done < <(find -L "$p" -type f \( -name '*.yaml' -o -name '*.yml' \) -print0 | sort -z)
     elif [[ -f "$p" ]]; then
-      echo "$p" >> "$2"
+      printf '%s\0' "$p" >> "$2"
     else
       error "Path $p does not exist."
     fi
   done
+}
+
+# show_log <title> <file>: prints a tool's full output in a collapsed group of the job log.
+show_log() {
+  [[ -s "$2" ]] || return 0
+  echo "::group::$1"
+  cat "$2"
+  echo
+  echo "::endgroup::"
 }
 
 rm -rf "$WORK_DIR"
@@ -84,7 +105,7 @@ if [[ ! -s "$WORK_DIR/files.txt" ]]; then
 fi
 # One flat copy, so pluto and kyverno read exactly the same files as kubeconform.
 n=0
-while IFS= read -r f; do
+while IFS= read -r -d '' f; do
   n=$((n + 1))
   cp "$f" "$WORK_DIR/manifests/$(printf '%05d' "$n")-$(basename "$f")"
 done < "$WORK_DIR/files.txt"
@@ -112,6 +133,7 @@ for v in "${versions[@]}"; do
   # Without built-in schemas for this version, every built-in kind would look unserved; report that once instead.
   probe="$K8S_SCHEMAS_BASE/v${v}-standalone-strict/configmap-v1.json"
   if ! curl -fsS --retry 3 -o /dev/null "$probe" 2>"$WORK_DIR/probe.log"; then
+    show_log "Schema probe for Kubernetes $v" "$WORK_DIR/probe.log"
     error "No Kubernetes $v schemas in the pinned schema set ($(head -c 200 "$WORK_DIR/probe.log")); pick a released patch version or bump the pin."
     continue
   fi
@@ -157,6 +179,7 @@ fi
 } >> "$SUMMARY"
 pluto_out="$WORK_DIR/pluto.json"
 "$BIN_DIR/pluto" detect-files -d "$WORK_DIR/manifests" --target-versions "k8s=v$newest" -o json > "$pluto_out" 2> "$WORK_DIR/pluto.log" || true
+show_log "pluto stderr" "$WORK_DIR/pluto.log"
 if jq -e '.items' "$pluto_out" >/dev/null 2>&1; then
   removed=0 deprecated=0
   while IFS=$'\x1f' read -r state name file api kind replacement; do
@@ -187,7 +210,7 @@ if [[ -n "$KYVERNO_POLICIES" ]]; then
   : > "$policies"
   : > "$exceptions"
   if [[ -s "$WORK_DIR/policy-files.txt" ]]; then
-    mapfile -t policy_files < "$WORK_DIR/policy-files.txt"
+    mapfile -d '' -t policy_files < "$WORK_DIR/policy-files.txt"
     # The CLI loads no rules from a file that also holds other kinds, so policies and exceptions go to files of their own.
     yq eval-all 'select(.kind == "ValidatingPolicy" or .kind == "NamespacedValidatingPolicy")' "${policy_files[@]}" > "$policies"
     # Kyverno v1.20 no longer executes the legacy kyverno.io types; checking without them would pass them silently.
@@ -219,11 +242,13 @@ if [[ -n "$KYVERNO_POLICIES" ]]; then
       | jq -s 'map(select(type == "object" and has("summary"))) | if length == 0 then empty else
           {summary: (map(.summary) | reduce .[] as $s ({}; reduce ($s | keys[]) as $k (.; .[$k] += $s[$k]))),
            results: (map(.results // []) | add)} end' > "$report" 2>> "$WORK_DIR/kyverno.log" || true
+    show_log "Kyverno CLI stderr" "$WORK_DIR/kyverno.log"
 
     # The JSON report does not say how many rules the CLI loaded, so count them in a text-mode run on one Pod.
     printf 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: rule-count-probe\n  namespace: default\nspec:\n  containers:\n    - name: probe\n      image: probe\n' > "$WORK_DIR/probe-pod.yaml"
     "$BIN_DIR/kyverno" apply "$policies" --resource "$WORK_DIR/probe-pod.yaml" > "$WORK_DIR/probe.log" 2>&1 || true
     rules=$(grep -oE 'Applying [0-9]+ policy rule' "$WORK_DIR/probe.log" | grep -oE '[0-9]+' | head -1 || true)
+    [[ "${rules:-0}" -gt 0 ]] || show_log "Kyverno CLI rule-count probe" "$WORK_DIR/probe.log"
     if ! jq -e '.summary' "$report" >/dev/null 2>&1; then
       error "The Kyverno CLI produced no report: $(head -c 500 "$WORK_DIR/kyverno.log")"
     elif [[ "${rules:-0}" -eq 0 ]]; then
