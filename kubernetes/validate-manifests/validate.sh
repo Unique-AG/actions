@@ -20,8 +20,10 @@ CRDS_CATALOG='https://raw.githubusercontent.com/datreeio/CRDs-catalog/a156431e79
 
 errors=0
 warnings=0
-error() { echo "::error::$*"; errors=$((errors + 1)); }
-warning() { echo "::warning::$*"; warnings=$((warnings + 1)); }
+# Escapes a message as GitHub requires, so a line break in a file name cannot start a new workflow command.
+escape() { local s="$*"; s="${s//'%'/%25}"; s="${s//$'\r'/%0D}"; printf '%s' "${s//$'\n'/%0A}"; }
+error() { echo "::error::$(escape "$*")"; errors=$((errors + 1)); }
+warning() { echo "::warning::$(escape "$*")"; warnings=$((warnings + 1)); }
 
 finish() {
   echo "files=${n:-0}" >> "$OUTPUT"
