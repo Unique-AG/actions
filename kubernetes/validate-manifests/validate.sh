@@ -58,7 +58,7 @@ expand() {
   for p in $1; do
     if [[ -d "$p" ]]; then
       # Follow symlinks so linked files are checked too; a dangling one fails instead of being skipped.
-      while IFS= read -r broken; do error "Broken symlink $broken."; done < <(find "$p" -xtype l \( -name '*.yaml' -o -name '*.yml' \))
+      while IFS= read -r broken; do error "Broken symlink $broken."; done < <(find -L "$p" -type l \( -name '*.yaml' -o -name '*.yml' \))
       find -L "$p" -type f \( -name '*.yaml' -o -name '*.yml' \) | sort >> "$2"
     elif [[ -f "$p" ]]; then
       echo "$p" >> "$2"
