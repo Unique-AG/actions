@@ -13,6 +13,8 @@ spec:
       labels: {app: app}
     spec:
       securityContext: {runAsNonRoot: true}
+      # Charts often render empty keys; the API server drops nulls, so policies must not see them.
+      initContainers:
       containers:
         - name: app
           image: registry.example.com/app:1.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000

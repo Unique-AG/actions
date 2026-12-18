@@ -47,7 +47,7 @@ spec:
         operations: [CREATE, UPDATE]
         resources: [pods]
   validations:
-    - expression: "object.spec.containers.all(c, c.?securityContext.?readOnlyRootFilesystem.orValue(false) == true)"
+    - expression: "(object.spec.containers + object.spec.?initContainers.orValue([])).all(c, c.?securityContext.?readOnlyRootFilesystem.orValue(false) == true)"
       message: "Root filesystem must be read-only."
 ---
 apiVersion: policies.kyverno.io/v1

@@ -124,7 +124,10 @@ while IFS= read -r -d '' f; do
   # A sanitized name keeps separators and line breaks out of the tools' report records.
   safe="${f##*/}"
   safe="${safe//[^A-Za-z0-9._-]/_}"
-  cp "$f" "$WORK_DIR/manifests/$(printf '%05d' "$n")-${safe}"
+  staged="$WORK_DIR/manifests/$(printf '%05d' "$n")-${safe}"
+  # Drop null fields as the API server does on admission (charts often render empty keys).
+  # A file yq cannot parse is staged as is, so kubeconform reports it.
+  yq 'del(.. | select(tag == "!!null" and parent | tag == "!!map"))' "$f" > "$staged" 2>/dev/null || cp "$f" "$staged"
 done < "$WORK_DIR/files.txt"
 echo "Checking $n file(s)."
 
