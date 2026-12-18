@@ -1,0 +1,6 @@
+# Violates the namespaced Audit policy: a warning, not an error.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: empty
+  namespace: demo

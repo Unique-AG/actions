@@ -61,3 +61,41 @@ spec:
   matchConditions:
     - name: legacy
       expression: "object != null && object.?metadata.?labels.?app.orValue('') == 'legacy'"
+---
+# Same name as the cluster-scoped Deny policy above; the report names it demo/require-run-as-nonroot,
+# so its Audit mode must not downgrade the cluster policy's violations.
+apiVersion: policies.kyverno.io/v1
+kind: NamespacedValidatingPolicy
+metadata:
+  name: require-run-as-nonroot
+  namespace: demo
+spec:
+  validationActions: [Audit]
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [configmaps]
+  validations:
+    - expression: "has(object.data)"
+      message: "ConfigMaps must hold data."
+---
+# Unscored: Kyverno reports its violations as warn; it is still a Deny policy and must fail the check.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: require-team-label
+  annotations:
+    policies.kyverno.io/scored: "false"
+spec:
+  validationActions: [Deny]
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [deployments]
+  validations:
+    - expression: "'team' in object.metadata.?labels.orValue({})"
+      message: "Deployments must carry a team label."

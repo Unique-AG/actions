@@ -3,6 +3,7 @@ kind: Deployment
 metadata:
   name: app
   namespace: demo
+  labels: {team: platform}
 spec:
   replicas: 2
   selector:
@@ -34,7 +35,7 @@ kind: Deployment
 metadata:
   name: legacy
   namespace: demo
-  labels: {app: legacy}
+  labels: {app: legacy, team: platform}
 spec:
   selector:
     matchLabels: {app: legacy}
@@ -46,3 +47,11 @@ spec:
         - name: legacy
           image: registry.example.com/legacy:1.0.0
           securityContext: {readOnlyRootFilesystem: true}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+  namespace: demo
+data:
+  mode: production

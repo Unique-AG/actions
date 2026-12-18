@@ -197,17 +197,24 @@ if [[ -n "$KYVERNO_POLICIES" ]]; then
   if [[ ! -s "$policies" ]]; then
     error "kyverno_policies holds no ValidatingPolicy or NamespacedValidatingPolicy."
   else
-    # Each policy's mode: Deny fails the check, Audit or Warn only warns.
+    # Each policy's mode: Deny fails the check, Audit or Warn only warns. Keys match the report's policy
+    # field: <name> for cluster-scoped policies, <namespace>/<name> for namespaced ones.
     yq eval-all -o json -I0 '.' "$policies" | jq -s '
       map(select(type == "object" and (.kind == "ValidatingPolicy" or .kind == "NamespacedValidatingPolicy"))
-        | {(.metadata.name): ((.spec.validationActions // ["Deny"]) | index("Deny") != null)})
+        | {(if .kind == "NamespacedValidatingPolicy" then "\(.metadata.namespace // "default")/\(.metadata.name)" else .metadata.name end):
+            ((.spec.validationActions // ["Deny"]) | index("Deny") != null)})
       | add // {}' > "$WORK_DIR/modes.json"
 
     exception_args=()
     [[ -s "$exceptions" ]] && exception_args=(--exception "$exceptions")
     report="$WORK_DIR/kyverno.json"
     "$BIN_DIR/kyverno" apply "$policies" --resource "$WORK_DIR/manifests" ${exception_args[@]+"${exception_args[@]}"} \
-      --policy-report --output-format json > "$report" 2> "$WORK_DIR/kyverno.log" || true
+      --policy-report --output-format json > "$WORK_DIR/kyverno-raw.txt" 2> "$WORK_DIR/kyverno.log" || true
+    # Namespaced policies add their own report after a --- separator; merge every document into one.
+    yq eval-all -o json -I0 '.' "$WORK_DIR/kyverno-raw.txt" 2>> "$WORK_DIR/kyverno.log" \
+      | jq -s 'map(select(type == "object" and has("summary"))) | if length == 0 then empty else
+          {summary: (map(.summary) | reduce .[] as $s ({}; reduce ($s | keys[]) as $k (.; .[$k] += $s[$k]))),
+           results: (map(.results // []) | add)} end' > "$report" 2>> "$WORK_DIR/kyverno.log" || true
 
     # The JSON report does not say how many rules the CLI loaded, so count them in a text-mode run on one Pod.
     printf 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: rule-count-probe\n  namespace: default\nspec:\n  containers:\n    - name: probe\n      image: probe\n' > "$WORK_DIR/probe-pod.yaml"
@@ -222,7 +229,7 @@ if [[ -n "$KYVERNO_POLICIES" ]]; then
       enforced=0 audited=0 failed=0
       while IFS=$'\x1f' read -r result policy rule resources msg; do
         case "$result" in
-          fail)
+          fail | warn)
             if jq -e --arg p "$policy" 'if has($p) then .[$p] else true end' "$WORK_DIR/modes.json" >/dev/null; then
               error "Kyverno policy $policy denies $resources: $msg"
               enforced=$((enforced + 1))
@@ -234,9 +241,9 @@ if [[ -n "$KYVERNO_POLICIES" ]]; then
             error "Kyverno policy $policy could not evaluate $resources: $msg"
             failed=$((failed + 1)) ;;
         esac
-      done < <(jq -r '.results[]? | select(.result == "fail" or .result == "error") |
+      done < <(jq -r '.results[]? | select(.result == "fail" or .result == "warn" or .result == "error") |
         [.result, .policy, (.rule // ""), ([.resources[]? | "\(.kind)/\(if .namespace then .namespace + "/" else "" end)\(.name)"] | join(", ")), (.message // "" | gsub("[\t\n\u001f]"; " "))] | map(tostring) | join("\u001f")' "$report")
-      jq -r --arg r "$rules" --argjson e "${#exception_args[@]}" '"- \($r) rules, \(if $e > 0 then "exceptions applied" else "no exceptions" end): \(.summary.pass) pass, \(.summary.skip) skip, \(.summary.fail) fail, \(.summary.error) error"' "$report" >> "$SUMMARY"
+      jq -r --arg r "$rules" --argjson e "${#exception_args[@]}" '"- \($r) rules, \(if $e > 0 then "exceptions applied" else "no exceptions" end): \(.summary.pass // 0) pass, \(.summary.skip // 0) skip, \(.summary.fail // 0) fail, \(.summary.warn // 0) warn, \(.summary.error // 0) error"' "$report" >> "$SUMMARY"
       echo "- $enforced violation(s) of enforced policies, $audited of audit-only policies, $failed evaluation error(s)" >> "$SUMMARY"
     fi
   fi
