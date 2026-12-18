@@ -59,13 +59,24 @@ inside() { [[ "$2" == / || "$1" == "$2"/* ]]; }
 # expand <space-separated paths> <out file>: lists every YAML file NUL-delimited, failing on a missing path.
 # Links inside a directory are followed but must resolve within that directory or the workspace.
 expand() {
-  local p f dir real root
+  local p f dir real root walk
+  local -a paths
   root=$(realpath "${GITHUB_WORKSPACE:-$PWD}")
+  walk="$WORK_DIR/walk"
   : > "$2"
-  for p in $1; do
+  # Split on spaces without glob expansion: a listed path is taken literally.
+  read -r -a paths <<< "$1"
+  for p in "${paths[@]}"; do
     if [[ -d "$p" ]]; then
       dir=$(realpath "$p")
-      while IFS= read -r -d '' f; do error "Broken symlink $f."; done < <(find -L "$p" -type l \( -name '*.yaml' -o -name '*.yml' \) -print0)
+      # Walk into files first so a find that fails partway fails the check instead of returning a partial list.
+      if ! find -L "$p" -type l \( -name '*.yaml' -o -name '*.yml' \) -print0 > "$walk.links" 2> "$walk.log" \
+        || ! find -L "$p" -type f \( -name '*.yaml' -o -name '*.yml' \) -print0 > "$walk.files" 2>> "$walk.log"; then
+        show_log "find errors in $p" "$walk.log"
+        error "Could not list every file under $p: $(head -c 500 "$walk.log")"
+        continue
+      fi
+      while IFS= read -r -d '' f; do error "Broken symlink $f."; done < "$walk.links"
       while IFS= read -r -d '' f; do
         real=$(realpath "$f")
         if ! inside "$real" "$dir" && ! inside "$real" "$root"; then
@@ -73,7 +84,7 @@ expand() {
           continue
         fi
         printf '%s\0' "$f" >> "$2"
-      done < <(find -L "$p" -type f \( -name '*.yaml' -o -name '*.yml' \) -print0 | sort -z)
+      done < <(sort -z "$walk.files")
     elif [[ -f "$p" ]]; then
       printf '%s\0' "$p" >> "$2"
     else
@@ -107,7 +118,10 @@ fi
 n=0
 while IFS= read -r -d '' f; do
   n=$((n + 1))
-  cp "$f" "$WORK_DIR/manifests/$(printf '%05d' "$n")-$(basename "$f")"
+  # A sanitized name keeps separators and line breaks out of the tools' report records.
+  safe="${f##*/}"
+  safe="${safe//[^A-Za-z0-9._-]/_}"
+  cp "$f" "$WORK_DIR/manifests/$(printf '%05d' "$n")-${safe}"
 done < "$WORK_DIR/files.txt"
 echo "Checking $n file(s)."
 

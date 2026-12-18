@@ -51,7 +51,7 @@ Validate each cluster against its own policy set: exceptions and modes differ pe
 
 ## Requirements
 
-A Linux runner (amd64 or arm64) with bash 4+, `curl`, `jq` and [mikefarah/yq](https://github.com/mikefarah/yq) v4, and access to `github.com` and `raw.githubusercontent.com`. GitHub-hosted Ubuntu runners have all of these.
+A Linux runner (amd64 or arm64) with bash 4.4+, `curl`, `jq` and [mikefarah/yq](https://github.com/mikefarah/yq) v4, and access to `github.com` and `raw.githubusercontent.com`. GitHub-hosted Ubuntu runners have all of these.
 
 ## Tool versions
 
