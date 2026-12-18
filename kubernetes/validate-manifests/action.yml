@@ -22,6 +22,9 @@ inputs:
     default: ""
 
 outputs:
+  files:
+    description: "Number of manifest files checked. 0 means there was nothing to check, which passes."
+    value: ${{ steps.validate.outputs.files }}
   errors:
     description: "Number of errors found. Any error fails the action."
     value: ${{ steps.validate.outputs.errors }}

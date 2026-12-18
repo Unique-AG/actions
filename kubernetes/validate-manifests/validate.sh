@@ -22,6 +22,7 @@ error() { echo "::error::$*"; errors=$((errors + 1)); }
 warning() { echo "::warning::$*"; warnings=$((warnings + 1)); }
 
 finish() {
+  echo "files=${n:-0}" >> "$OUTPUT"
   echo "errors=$errors" >> "$OUTPUT"
   echo "warnings=$warnings" >> "$OUTPUT"
   {
@@ -56,7 +57,9 @@ expand() {
   : > "$2"
   for p in $1; do
     if [[ -d "$p" ]]; then
-      find "$p" -type f \( -name '*.yaml' -o -name '*.yml' \) | sort >> "$2"
+      # Follow symlinks so linked files are checked too; a dangling one fails instead of being skipped.
+      while IFS= read -r broken; do error "Broken symlink $broken."; done < <(find "$p" -xtype l \( -name '*.yaml' -o -name '*.yml' \))
+      find -L "$p" -type f \( -name '*.yaml' -o -name '*.yml' \) | sort >> "$2"
     elif [[ -f "$p" ]]; then
       echo "$p" >> "$2"
     else

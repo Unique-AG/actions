@@ -35,7 +35,7 @@ Validate each cluster against its own policy set: exceptions and modes differ pe
 
 | Input | Required | Description |
 |---|---|---|
-| `manifests` | yes | Space-separated files or directories of rendered manifests; directories are searched for `*.yaml` / `*.yml`. A path that does not exist fails the action; existing paths without YAML files pass with a notice, since a change may render nothing. |
+| `manifests` | yes | Space-separated files or directories of rendered manifests; directories are searched for `*.yaml` / `*.yml`, following symlinks (a broken one fails). A path that does not exist fails the action; existing paths without YAML files pass with a notice, since a change may render nothing. |
 | `kubernetes_versions` | yes | Space-separated `X.Y.Z` versions the manifests must work on, e.g. the oldest and newest cluster version. |
 | `schema_locations` | no | Extra kubeconform schema locations, one per line. |
 | `fail_on_missing_schemas` | no | `true` fails on kinds without a schema. Default `false`. |
@@ -45,6 +45,7 @@ Validate each cluster against its own policy set: exceptions and modes differ pe
 
 | Output | Description |
 |---|---|
+| `files` | Number of manifest files checked. `0` passes; assert it is above `0` if your render must produce output. |
 | `errors` | Number of errors. Any error fails the action. |
 | `warnings` | Number of warnings. |
 

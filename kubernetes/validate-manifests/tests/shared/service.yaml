@@ -1,0 +1,10 @@
+# Reached only through the symlink in tests/good: proves linked files are checked.
+apiVersion: v1
+kind: Service
+metadata:
+  name: linked
+  namespace: demo
+spec:
+  selector: {app: app}
+  ports:
+    - port: 8080

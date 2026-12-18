@@ -21,11 +21,21 @@ jobs:
           persist-credentials: false
 
       - name: Valid manifests pass
+        id: good
         uses: ./kubernetes/validate-manifests
         with:
           manifests: kubernetes/validate-manifests/tests/good
           kubernetes_versions: "1.32.0 1.34.0"
           kyverno_policies: kubernetes/validate-manifests/tests/policies.yaml
+
+      # app.yaml and the symlinked linked-service.yaml
+      - name: Valid manifests include linked files
+        shell: bash
+        env:
+          FILES: ${{ steps.good.outputs.files }}
+        run: |
+          echo "files=$FILES"
+          [[ "$FILES" == 2 ]]
 
       - name: Broken manifests fail
         id: bad
