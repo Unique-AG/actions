@@ -131,7 +131,7 @@ while IFS= read -r -d '' f; do
   # server does on admission (charts often render empty keys). A file yq cannot parse is staged
   # as is, so kubeconform reports it.
   if yq "select($HELM_TEST | not) | del(.. | select(tag == \"!!null\" and parent | tag == \"!!map\"))" "$f" > "$staged" 2>/dev/null; then
-    yq "select($HELM_TEST) | .kind + \"/\" + (.metadata.name // \"\")" "$f" >> "$WORK_DIR/helm-tests.txt"
+    yq -N "select($HELM_TEST) | .kind + \"/\" + (.metadata.name // \"\")" "$f" >> "$WORK_DIR/helm-tests.txt"
   else
     cp "$f" "$staged"
   fi
