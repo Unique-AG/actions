@@ -28,7 +28,9 @@ def has_ref:
       (if (.additionalProperties | type) == "object" then .additionalProperties else empty end),
       (if (.items | type) == "object" then .items elif (.items | type) == "array" then .items[] else empty end),
       (.allOf // [] | .[]), (.anyOf // [] | .[]), (.oneOf // [] | .[]),
-      (if (.not | type) == "object" then .not else empty end)] | any(has_ref))
+      (if (.not | type) == "object" then .not else empty end),
+      (if (.dependencies | type) == "object" then .dependencies[] | select(type == "object") else empty end),
+      (if (.additionalItems | type) == "object" then .additionalItems else empty end)] | any(has_ref))
   end;
 # Emits {type: "schema", path, schema} per served version, {type: "unserved", path} per unserved one,
 # and {type: "error", message} for a CRD with $ref, which Kubernetes rejects and kubeconform could fetch.
