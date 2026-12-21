@@ -299,7 +299,7 @@ trap stop_apiserver EXIT
 # start_apiserver <bin dir>: runs etcd and kube-apiserver on loopback ports; sets kube=(kubectl with flags).
 # Like envtest, etcd skips fsync: the data is thrown away, and fsync on slow runner disks stalls it.
 start_apiserver() {
-  local bin="$1" dir="$WORK_DIR/envtest-${1##*-}" base etcd_port peer_port api_port i
+  local bin="$1" dir="$WORK_DIR/envtest-${1##*-}" base etcd_port peer_port api_port i pid
   rm -rf "$dir"
   mkdir -p "$dir/certs"
   base=$((20000 + RANDOM % 20000))
@@ -323,8 +323,8 @@ start_apiserver() {
   kube=("$bin/kubectl" --server "https://127.0.0.1:$api_port" --insecure-skip-tls-verify --token "$token" --request-timeout 60s)
   for ((i = 0; i < 180; i++)); do
     "${kube[@]}" get --raw /readyz >/dev/null 2>&1 && return 0
-    # Stop waiting as soon as either process has exited.
-    kill -0 "${apiserver_pids[@]}" 2>/dev/null || break
+    # Stop waiting as soon as either process has exited; kill -0 on several PIDs succeeds if any is alive.
+    for pid in "${apiserver_pids[@]}"; do kill -0 "$pid" 2>/dev/null || break 2; done
     sleep 1
   done
   show_log "etcd" "$dir/etcd.log"
