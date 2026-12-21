@@ -1,0 +1,8 @@
+# A field the CRD does not declare fails, as in the catalog's schemas.
+apiVersion: example.com/v1
+kind: Gadget
+metadata:
+  name: typo
+  namespace: demo
+spec:
+  sise: 3

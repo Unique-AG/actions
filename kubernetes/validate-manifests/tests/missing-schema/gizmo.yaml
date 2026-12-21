@@ -1,0 +1,6 @@
+# No CRD and no catalog schema: fails with fail_on_missing_schemas.
+apiVersion: example.com/v1
+kind: Gizmo
+metadata:
+  name: gizmo
+  namespace: demo

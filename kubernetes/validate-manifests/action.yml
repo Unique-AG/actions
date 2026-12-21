@@ -8,8 +8,12 @@ inputs:
   kubernetes_versions:
     description: "Space-separated Kubernetes versions the manifests must work on, e.g. the oldest and newest cluster version (\"1.32.0 1.34.0\"). Schemas are checked against each one; removed APIs are checked against the newest."
     required: true
+  crds:
+    description: "Space-separated files or directories of CustomResourceDefinitions to build schemas from, for CRDs the manifests use but do not contain (e.g. CRDs installed by an operator at runtime). CRDs in the manifests themselves are always used, and take precedence."
+    required: false
+    default: ""
   schema_locations:
-    description: "Extra kubeconform schema locations, one per line, checked after the Kubernetes built-ins and the pinned CRDs catalog (e.g. a directory of your own CRD schemas)."
+    description: "Extra kubeconform schema locations, one per line, checked after the Kubernetes built-ins, the schemas built from CRDs and the pinned CRDs catalog (e.g. a directory of your own CRD schemas)."
     required: false
     default: ""
   fail_on_missing_schemas:
@@ -53,4 +57,5 @@ runs:
         SCHEMA_LOCATIONS: ${{ inputs.schema_locations }}
         FAIL_ON_MISSING_SCHEMAS: ${{ inputs.fail_on_missing_schemas }}
         KYVERNO_POLICIES: ${{ inputs.kyverno_policies }}
+        CRDS: ${{ inputs.crds }}
       run: '"$GITHUB_ACTION_PATH/validate.sh"'

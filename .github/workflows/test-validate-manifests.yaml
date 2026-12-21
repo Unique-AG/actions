@@ -27,6 +27,8 @@ jobs:
           manifests: kubernetes/validate-manifests/tests/good
           kubernetes_versions: "1.32.0 1.34.0"
           kyverno_policies: kubernetes/validate-manifests/tests/policies.yaml
+          crds: kubernetes/validate-manifests/tests/crds
+          fail_on_missing_schemas: "true"
 
       # app.yaml and the symlinked linked-service.yaml
       - name: Valid manifests include linked files
@@ -45,8 +47,10 @@ jobs:
           manifests: kubernetes/validate-manifests/tests/bad
           kubernetes_versions: "1.32.0 1.34.0"
           kyverno_policies: kubernetes/validate-manifests/tests/policies.yaml
+          crds: kubernetes/validate-manifests/tests/crds
 
-      # Errors: 4 schema (2 per version, one a null unknown field), 2 unserved APIs, 1 removed API, 2 cluster Deny, 2 unscored Deny.
+      # Errors: 6 schema (3 per version: a bad field, a null unknown field, an unknown CRD field), 2 unserved APIs,
+      # 1 removed API, 1 CRD whose group escapes the schema directory, 2 cluster Deny, 2 unscored Deny.
       # Warnings: 4 Audit violations, from cluster, namespaced and namespace-less policies (see tests/).
       - name: Broken manifests report each problem
         shell: bash
@@ -56,7 +60,25 @@ jobs:
           WARNINGS: ${{ steps.bad.outputs.warnings }}
         run: |
           echo "outcome=$OUTCOME errors=$ERRORS warnings=$WARNINGS"
-          [[ "$OUTCOME" == failure && "$ERRORS" == 11 && "$WARNINGS" == 4 ]]
+          [[ "$OUTCOME" == failure && "$ERRORS" == 14 && "$WARNINGS" == 4 ]]
+
+      - name: A kind without a schema fails in strict mode
+        id: missing
+        continue-on-error: true
+        uses: ./kubernetes/validate-manifests
+        with:
+          manifests: kubernetes/validate-manifests/tests/missing-schema
+          kubernetes_versions: "1.32.0 1.34.0"
+          fail_on_missing_schemas: "true"
+
+      - name: A missing schema reports one error per version
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.missing.outcome }}
+          ERRORS: ${{ steps.missing.outputs.errors }}
+        run: |
+          echo "outcome=$OUTCOME errors=$ERRORS"
+          [[ "$OUTCOME" == failure && "$ERRORS" == 2 ]]
 
       - name: Legacy Kyverno policies are rejected
         id: legacy

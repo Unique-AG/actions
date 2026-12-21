@@ -2,4 +2,4 @@ name: validate-manifests
 version: 1.0.0
 changes:
   - kind: added
-    description: First release. Checks rendered manifests with kubeconform (schemas, incl. a pinned CRDs catalog), pluto (removed and deprecated APIs) and the Kyverno CLI (CEL ValidatingPolicies with their exceptions; Deny fails, Audit warns).
+    description: First release. Checks rendered manifests with kubeconform (schemas, incl. a pinned CRDs catalog and schemas built from the CRDs in the manifests or the crds input), pluto (removed and deprecated APIs) and the Kyverno CLI (CEL ValidatingPolicies with their exceptions; Deny fails, Audit warns).

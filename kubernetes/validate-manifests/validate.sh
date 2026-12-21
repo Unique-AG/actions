@@ -10,6 +10,8 @@ set -euo pipefail
 SCHEMA_LOCATIONS="${SCHEMA_LOCATIONS:-}"
 FAIL_ON_MISSING_SCHEMAS="${FAIL_ON_MISSING_SCHEMAS:-false}"
 KYVERNO_POLICIES="${KYVERNO_POLICIES:-}"
+CRDS="${CRDS:-}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 OUTPUT="${GITHUB_OUTPUT:-/dev/null}"
 
@@ -170,6 +172,36 @@ newest="${versions[-1]}"
   echo
   echo "### Schemas (kubeconform)"
 } >> "$SUMMARY"
+# Schemas built from CRD definitions: the crds input first, then CRDs in the manifests, which win.
+crd_schemas="$WORK_DIR/crd-schemas"
+mkdir -p "$crd_schemas"
+crd_files=()
+if [[ -n "$CRDS" ]]; then
+  expand "$CRDS" "$WORK_DIR/crd-files.txt"
+  [[ $errors -eq 0 ]] || { finish; exit 1; }
+  mapfile -d '' -t crd_files < "$WORK_DIR/crd-files.txt"
+fi
+for f in "${crd_files[@]+"${crd_files[@]}"}" "$WORK_DIR"/manifests/*; do
+  [[ -f "$f" ]] || continue
+  if ! yq -o json -I0 'select(.kind == "CustomResourceDefinition")' "$f" > "$WORK_DIR/crd.jsonl" 2>/dev/null; then
+    # A manifest yq cannot parse is reported by kubeconform; an unreadable crds input is an error.
+    [[ "$f" == "$WORK_DIR"/manifests/* ]] || error "Could not read CRDs from $f."
+    continue
+  fi
+  # One jq pass per file: each schema arrives as its path line, then its JSON on one line.
+  jq -r -f "$SCRIPT_DIR/crd-to-schema.jq" "$WORK_DIR/crd.jsonl" | jq -r '.path, (.schema | tojson)' > "$WORK_DIR/crd-schemas.txt"
+  while IFS= read -r rel && IFS= read -r schema; do
+    # The path comes from the CRD's group, kind and version; anything else could escape the directory.
+    if [[ ! "$rel" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?/[a-z0-9]+_[a-z0-9]+\.json$ ]]; then
+      error "CRD in $f has an invalid group, kind or version for a schema path: $rel"
+      continue
+    fi
+    mkdir -p "$crd_schemas/${rel%/*}"
+    printf '%s\n' "$schema" > "$crd_schemas/$rel"
+  done < "$WORK_DIR/crd-schemas.txt"
+done
+built=$(find "$crd_schemas" -name '*.json' | wc -l | tr -d ' ')
+[[ "$built" -gt 0 ]] && echo "- Built $built schema(s) from CRD definitions" >> "$SUMMARY"
 not_checked="$WORK_DIR/not-checked.txt"
 : > "$not_checked"
 for v in "${versions[@]}"; do
@@ -181,7 +213,8 @@ for v in "${versions[@]}"; do
     continue
   fi
   # The schema set has no standalone CRD schema in any version (JSONSchemaProps is recursive), so v1 CRDs are skipped.
-  args=(-strict -summary -verbose -output json -kubernetes-version "$v" -skip "$CRD_GVK" -schema-location "$K8S_SCHEMAS" -schema-location "$CRDS_CATALOG")
+  args=(-strict -summary -verbose -output json -kubernetes-version "$v" -skip "$CRD_GVK" -schema-location "$K8S_SCHEMAS" \
+    -schema-location "$crd_schemas"'/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' -schema-location "$CRDS_CATALOG")
   while IFS= read -r loc; do
     [[ -n "$loc" ]] && args+=(-schema-location "$loc")
   done <<< "$SCHEMA_LOCATIONS"
