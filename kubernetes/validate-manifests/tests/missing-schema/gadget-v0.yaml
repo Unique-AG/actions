@@ -1,0 +1,6 @@
+# The CRD declares v0 but does not serve it, so no schema exists for it.
+apiVersion: example.com/v0
+kind: Gadget
+metadata:
+  name: old
+  namespace: demo

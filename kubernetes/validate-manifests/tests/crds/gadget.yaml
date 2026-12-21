@@ -22,3 +22,24 @@ spec:
                 size: {type: integer}
                 port: {x-kubernetes-int-or-string: true}
                 extra: {type: object, x-kubernetes-preserve-unknown-fields: true}
+                # An enum value is a literal, not a schema: it must not be rewritten.
+                choice:
+                  type: object
+                  properties:
+                    type: {type: string}
+                    nullable: {type: boolean}
+                  enum: [{type: string, nullable: true}]
+                # A partial allOf clause must not reject the parent's other properties.
+                limits:
+                  type: object
+                  properties:
+                    foo: {type: string}
+                    bar: {type: string}
+                  allOf: [{properties: {foo: {minLength: 1}}}]
+    # Not served: resources of this version must not find a schema.
+    - name: v0
+      served: false
+      storage: false
+      schema:
+        openAPIV3Schema:
+          type: object

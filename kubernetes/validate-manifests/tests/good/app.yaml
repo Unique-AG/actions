@@ -100,6 +100,8 @@ spec:
   size: 3
   port: http
   extra: {anything: goes}
+  choice: {type: string, nullable: true}
+  limits: {foo: a, bar: b}
 ---
 # Checked against the schema built from the CRD above (in the manifests).
 apiVersion: example.com/v1
