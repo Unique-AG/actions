@@ -1,0 +1,24 @@
+# Only apiextensions.k8s.io/v1 CRDs supply schemas; this one must not cover Doohickey.
+apiVersion: example.com/v1
+kind: CustomResourceDefinition
+metadata:
+  name: doohickeys.example.com
+spec:
+  group: example.com
+  names:
+    kind: Doohickey
+    plural: doohickeys
+  scope: Namespaced
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+---
+apiVersion: example.com/v1
+kind: Doohickey
+metadata:
+  name: doohickey
+  namespace: demo

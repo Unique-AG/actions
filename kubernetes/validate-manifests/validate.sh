@@ -87,7 +87,7 @@ expand() {
       while IFS= read -r -d '' f; do
         real=$(realpath "$f")
         if ! inside "$real" "$dir" && ! inside "$real" "$root"; then
-          error "$f links to $real, outside $p and the workspace."
+          error "$f links outside $p and the workspace."
           continue
         fi
         printf '%s\0' "$f" >> "$2"
@@ -176,6 +176,7 @@ newest="${versions[-1]}"
 crd_schemas="$WORK_DIR/crd-schemas"
 mkdir -p "$crd_schemas"
 crd_files=()
+declare -A unserved=()
 if [[ -n "$CRDS" ]]; then
   expand "$CRDS" "$WORK_DIR/crd-files.txt"
   [[ $errors -eq 0 ]] || { finish; exit 1; }
@@ -188,14 +189,26 @@ for f in "${crd_files[@]+"${crd_files[@]}"}" "$WORK_DIR"/manifests/*; do
     [[ "$f" == "$WORK_DIR"/manifests/* ]] || error "Could not read CRDs from $f."
     continue
   fi
-  # One jq pass per file: each schema arrives as its path line, then its JSON on one line.
-  jq -r -f "$SCRIPT_DIR/crd-to-schema.jq" "$WORK_DIR/crd.jsonl" | jq -r '.path, (.schema | tojson)' > "$WORK_DIR/crd-schemas.txt"
-  while IFS= read -r rel && IFS= read -r schema; do
+  # One jq pass per file; each entry arrives as three lines: its type, its path or message, its schema.
+  jq -c -f "$SCRIPT_DIR/crd-to-schema.jq" "$WORK_DIR/crd.jsonl" \
+    | jq -r '.type, (.path // .message), ((.schema // null) | tojson)' > "$WORK_DIR/crd-schemas.txt"
+  while IFS= read -r type && IFS= read -r rel && IFS= read -r schema; do
+    if [[ "$type" == error ]]; then
+      error "$rel (in $f)."
+      continue
+    fi
     # The path comes from the CRD's group, kind and version; anything else could escape the directory.
     if [[ ! "$rel" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?/[a-z0-9]+_[a-z0-9]+\.json$ ]]; then
       error "CRD in $f has an invalid group, kind or version for a schema path: $rel"
       continue
     fi
+    if [[ "$type" == unserved ]]; then
+      # A version the CRD does not serve must fail even where the catalog has a schema for it.
+      rm -f "$crd_schemas/$rel"
+      unserved[$rel]=1
+      continue
+    fi
+    unset 'unserved[$rel]'
     mkdir -p "$crd_schemas/${rel%/*}"
     printf '%s\n' "$schema" > "$crd_schemas/$rel"
   done < "$WORK_DIR/crd-schemas.txt"
@@ -228,6 +241,10 @@ for v in "${versions[@]}"; do
   fi
 
   while IFS=$'\x1f' read -r status file kind name api msg; do
+    if [[ "$api" == */* && -n "${unserved["${api%/*}/${kind,,}_${api##*/}.json"]:-}" ]]; then
+      error "Kubernetes $v: $kind $name ($api) in $(basename "$file"): its CRD does not serve $api."
+      continue
+    fi
     case "$status" in
       statusInvalid | statusError)
         error "Kubernetes $v: $kind $name ($api) in $(basename "$file"): $msg" ;;
@@ -308,6 +325,12 @@ if [[ -n "$KYVERNO_POLICIES" ]]; then
         | {key: (if .kind == "NamespacedValidatingPolicy" and .metadata.namespace then "\(.metadata.namespace)/\(.metadata.name)" else .metadata.name end),
            deny: ((.spec.validationActions // ["Deny"]) | index("Deny") != null)})
       | group_by(.key) | map({(.[0].key): (map(.deny) | any)}) | add // {}' > "$WORK_DIR/modes.json"
+    # A namespaced policy without a namespace is reported by bare name, so it cannot share one with a cluster policy.
+    ambiguous=$(yq eval-all -o json -I0 '.' "$policies" | jq -r -s '
+      map(select(type == "object" and (.kind == "ValidatingPolicy" or (.kind == "NamespacedValidatingPolicy" and (.metadata.namespace // "") == ""))))
+      | group_by(.metadata.name) | map(select(map(.kind) | unique | length > 1) | .[0].metadata.name) | join(", ")')
+    [[ -z "$ambiguous" ]] || error "ValidatingPolicy and namespace-less NamespacedValidatingPolicy share a name, so their results cannot be told apart: $ambiguous. Set metadata.namespace on the namespaced one."
+    expected=$(yq eval-all -o json -I0 '.' "$policies" | jq -s 'map(select(type == "object" and (.kind == "ValidatingPolicy" or .kind == "NamespacedValidatingPolicy"))) | length')
 
     exception_args=()
     [[ -s "$exceptions" ]] && exception_args=(--exception "$exceptions")
@@ -325,12 +348,12 @@ if [[ -n "$KYVERNO_POLICIES" ]]; then
     printf 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: rule-count-probe\n  namespace: default\nspec:\n  containers:\n    - name: probe\n      image: probe\n' > "$WORK_DIR/probe-pod.yaml"
     "$BIN_DIR/kyverno" apply "$policies" --resource "$WORK_DIR/probe-pod.yaml" > "$WORK_DIR/probe.log" 2>&1 || true
     rules=$(grep -oE 'Applying [0-9]+ policy rule' "$WORK_DIR/probe.log" | grep -oE '[0-9]+' | head -1 || true)
-    [[ "${rules:-0}" -gt 0 ]] || show_log "Kyverno CLI rule-count probe" "$WORK_DIR/probe.log"
     if ! jq -e '.summary' "$report" >/dev/null 2>&1; then
       error "The Kyverno CLI produced no report: $(head -c 500 "$WORK_DIR/kyverno.log")"
-    elif [[ "${rules:-0}" -eq 0 ]]; then
-      # A policy kind the CLI does not support is skipped silently; treat that as a failed check, not a pass.
-      error "The Kyverno CLI applied no policy rules; check that its version supports the policies' apiVersion: $(head -c 500 "$WORK_DIR/probe.log")"
+    elif [[ "${rules:-0}" -ne "$expected" ]]; then
+      # The CLI skips a policy it does not support silently, and counts one rule per policy; a shortfall fails.
+      show_log "Kyverno CLI rule-count probe" "$WORK_DIR/probe.log"
+      error "The Kyverno CLI applied ${rules:-0} of $expected policies; check that its version supports every policy's apiVersion: $(head -c 500 "$WORK_DIR/probe.log")"
     else
       enforced=0 audited=0 failed=0
       while IFS=$'\x1f' read -r result policy rule resources msg; do

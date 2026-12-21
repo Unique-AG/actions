@@ -1,8 +1,5 @@
-# Turns one CustomResourceDefinition (JSON) into kubeconform schemas, one per served version, in the
-# CRDs catalog's style: objects that declare properties reject unknown fields, the root stays open.
-# Recurses only through schema keywords, so literals (enum, default) are kept as they are.
-# $close: whether an object with properties gets additionalProperties: false. Partial clauses of
-# allOf/anyOf/oneOf/not stay open, since the parent schema already closes the object.
+# Turns one apiextensions.k8s.io/v1 CRD (JSON) into kubeconform schemas in the catalog's style:
+# objects with properties reject unknown fields, the root and partial allOf/anyOf/oneOf/not clauses stay open.
 def schema($close):
   if type != "object" then . else
     (if (.properties | type) == "object" then .properties |= map_values(schema(true)) else . end)
@@ -24,9 +21,17 @@ def schema($close):
           and ((.["x-kubernetes-preserve-unknown-fields"] // false) | not)
        then .additionalProperties = false else . end)
   end;
-select(.kind == "CustomResourceDefinition" and (.spec.group | type) == "string" and (.spec.names.kind | type) == "string")
-| .spec as $s
-| $s.versions[]?
-| select(.served == true and .schema.openAPIV3Schema != null)
-| {path: "\($s.group)/\($s.names.kind | ascii_downcase)_\(.name).json",
-   schema: (.schema.openAPIV3Schema | schema(false))}
+# Emits {type: "schema", path, schema} per served version, {type: "unserved", path} per unserved one,
+# and {type: "error", message} for a CRD with $ref, which Kubernetes rejects and kubeconform could fetch.
+select(.apiVersion == "apiextensions.k8s.io/v1" and .kind == "CustomResourceDefinition"
+  and (.spec.group | type) == "string" and (.spec.names.kind | type) == "string")
+| . as $crd | .spec as $s
+| if ([.. | objects | select(has("$ref"))] | length) > 0 then
+    {type: "error", message: "CRD \($crd.metadata.name) uses $ref, which Kubernetes does not allow in CRD schemas"}
+  else
+    $s.versions[]?
+    | {path: "\($s.group)/\($s.names.kind | ascii_downcase)_\(.name).json"} as $p
+    | if .served != true then $p + {type: "unserved"}
+      elif .schema.openAPIV3Schema != null then $p + {type: "schema", schema: (.schema.openAPIV3Schema | schema(false))}
+      else empty end
+  end
