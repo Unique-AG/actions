@@ -1,0 +1,12 @@
+# Runs at install time as well as under `helm test`, so it must still be checked.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: migrate
+  namespace: demo
+  annotations:
+    helm.sh/hook: pre-install,test
+spec:
+  containers:
+    - name: migrate
+      image: registry.example.com/migrate:1.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000

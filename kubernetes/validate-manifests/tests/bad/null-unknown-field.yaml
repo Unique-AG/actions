@@ -1,0 +1,9 @@
+# An unknown field fails the strict schema even when its value is null.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: typo
+  namespace: demo
+data:
+  key: value
+datta:

@@ -1,0 +1,24 @@
+# $ref under dependencies or additionalItems is reached by kubeconform as well, so it fails too.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: deprefs.example.com
+spec:
+  group: example.com
+  names:
+    kind: DepRef
+    plural: deprefs
+  scope: Namespaced
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          dependencies:
+            spec: {$ref: "http://127.0.0.1:8080/schema"}
+          properties:
+            list:
+              type: array
+              additionalItems: {$ref: "http://127.0.0.1:8080/items"}

@@ -1,0 +1,10 @@
+# Removed API: policy/v1beta1 PodDisruptionBudget is not served since Kubernetes 1.25.
+apiVersion: policy/v1beta1
+kind: PodDisruptionBudget
+metadata:
+  name: removed
+  namespace: demo
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: app}

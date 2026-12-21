@@ -1,0 +1,8 @@
+# The CRD's own anyOf on an IntOrString field still applies: 0 is below its minimum.
+apiVersion: example.com/v1
+kind: Gadget
+metadata:
+  name: zero
+  namespace: demo
+spec:
+  minPort: 0

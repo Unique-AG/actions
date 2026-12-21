@@ -1,0 +1,115 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+  namespace: demo
+  labels: {team: platform}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: app}
+  template:
+    metadata:
+      labels: {app: app}
+    spec:
+      securityContext: {runAsNonRoot: true}
+      # Charts often render empty keys; the API server drops nulls, so policies must not see them.
+      initContainers:
+      containers:
+        - name: app
+          image: registry.example.com/app:1.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          securityContext: {readOnlyRootFilesystem: true}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: app
+  namespace: demo
+spec:
+  selector: {app: app}
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+# Runs as root but is covered by the legacy-runs-as-root exception.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: legacy
+  namespace: demo
+  labels: {app: legacy, team: platform}
+spec:
+  selector:
+    matchLabels: {app: legacy}
+  template:
+    metadata:
+      labels: {app: legacy}
+    spec:
+      containers:
+        - name: legacy
+          image: registry.example.com/legacy:1.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          securityContext: {readOnlyRootFilesystem: true}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+  namespace: demo
+data:
+  mode: production
+---
+# No schema set ships a standalone CRD schema, so a v1 CustomResourceDefinition must not fail as unserved.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgets.example.com
+spec:
+  group: example.com
+  names:
+    kind: Widget
+    plural: widgets
+  scope: Namespaced
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+---
+# A Helm test hook runs only under `helm test`, so a violating one must not fail the check.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: app-test
+  namespace: demo
+  annotations:
+    helm.sh/hook: test
+spec:
+  containers:
+    - name: test
+      image: registry.example.com/test:1.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
+---
+# Checked against the schema built from tests/crds (the crds input).
+apiVersion: example.com/v1
+kind: Gadget
+metadata:
+  name: gadget
+  namespace: demo
+spec:
+  size: 3
+  port: http
+  minPort: 8080
+  maxPort: null
+  extra: {anything: goes}
+  $ref: plain
+  choice: {type: string, nullable: true}
+  limits: {foo: a, bar: b}
+---
+# Checked against the schema built from the CRD above (in the manifests).
+apiVersion: example.com/v1
+kind: Widget
+metadata:
+  name: widget
+  namespace: demo
+spec: {}
