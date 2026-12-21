@@ -13,8 +13,12 @@ def schema($close):
     | reduce ("allOf", "anyOf", "oneOf") as $k (.;
         if (.[$k] | type) == "array" then .[$k] |= map(schema(false)) else . end)
     | (if (.not | type) == "object" then .not |= schema(false) else . end)
+    # IntOrString: an extra allOf clause, as Kubernetes does, so an existing anyOf still constrains.
     | (if (.["x-kubernetes-int-or-string"] // false) then
-         del(.type) | .anyOf = ((.anyOf // []) + [{type: "integer"}, {type: "string"}]) else . end)
+         del(.type)
+         | .allOf = ((.allOf // []) + [{anyOf: ([{type: "integer"}, {type: "string"}]
+             + (if (.nullable // false) then [{type: "null"}] else [] end))}])
+       else . end)
     | (if (.nullable // false) and (.type | type) == "string" then .type = [.type, "null"] else . end)
     | (if $close and (.properties | type) == "object" and (.additionalProperties == null)
           and ((.["x-kubernetes-preserve-unknown-fields"] // false) | not)

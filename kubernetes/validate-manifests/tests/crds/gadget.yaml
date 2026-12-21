@@ -21,6 +21,9 @@ spec:
               properties:
                 size: {type: integer}
                 port: {x-kubernetes-int-or-string: true}
+                # IntOrString keeps its own anyOf (0 fails) and accepts null when nullable.
+                minPort: {x-kubernetes-int-or-string: true, anyOf: [{minimum: 1}]}
+                maxPort: {x-kubernetes-int-or-string: true, nullable: true}
                 extra: {type: object, x-kubernetes-preserve-unknown-fields: true}
                 # An enum value is a literal, not a schema: it must not be rewritten.
                 choice:

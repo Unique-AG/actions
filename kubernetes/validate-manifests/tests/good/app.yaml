@@ -99,6 +99,8 @@ metadata:
 spec:
   size: 3
   port: http
+  minPort: 8080
+  maxPort: null
   extra: {anything: goes}
   choice: {type: string, nullable: true}
   limits: {foo: a, bar: b}
