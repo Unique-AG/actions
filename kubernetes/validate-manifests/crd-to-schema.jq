@@ -21,12 +21,21 @@ def schema($close):
           and ((.["x-kubernetes-preserve-unknown-fields"] // false) | not)
        then .additionalProperties = false else . end)
   end;
+# Whether a schema node or any schema below it holds $ref; property names and literals do not count.
+def has_ref:
+  if type != "object" then false else
+    has("$ref") or ([(.properties // {} | .[]), (.patternProperties // {} | .[]),
+      (if (.additionalProperties | type) == "object" then .additionalProperties else empty end),
+      (if (.items | type) == "object" then .items elif (.items | type) == "array" then .items[] else empty end),
+      (.allOf // [] | .[]), (.anyOf // [] | .[]), (.oneOf // [] | .[]),
+      (if (.not | type) == "object" then .not else empty end)] | any(has_ref))
+  end;
 # Emits {type: "schema", path, schema} per served version, {type: "unserved", path} per unserved one,
 # and {type: "error", message} for a CRD with $ref, which Kubernetes rejects and kubeconform could fetch.
 select(.apiVersion == "apiextensions.k8s.io/v1" and .kind == "CustomResourceDefinition"
   and (.spec.group | type) == "string" and (.spec.names.kind | type) == "string")
 | . as $crd | .spec as $s
-| if ([.. | objects | select(has("$ref"))] | length) > 0 then
+| if any($s.versions[]?; .schema.openAPIV3Schema | has_ref) then
     {type: "error", message: "CRD \($crd.metadata.name) uses $ref, which Kubernetes does not allow in CRD schemas"}
   else
     $s.versions[]?

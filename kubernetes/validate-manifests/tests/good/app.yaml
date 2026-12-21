@@ -102,6 +102,7 @@ spec:
   minPort: 8080
   maxPort: null
   extra: {anything: goes}
+  $ref: plain
   choice: {type: string, nullable: true}
   limits: {foo: a, bar: b}
 ---

@@ -25,6 +25,8 @@ spec:
                 minPort: {x-kubernetes-int-or-string: true, anyOf: [{minimum: 1}]}
                 maxPort: {x-kubernetes-int-or-string: true, nullable: true}
                 extra: {type: object, x-kubernetes-preserve-unknown-fields: true}
+                # A property named $ref is a field, not a reference.
+                $ref: {type: string, enum: [{$ref: literal}, plain]}
                 # An enum value is a literal, not a schema: it must not be rewritten.
                 choice:
                   type: object
