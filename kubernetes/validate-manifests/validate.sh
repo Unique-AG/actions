@@ -266,6 +266,86 @@ if [[ -s "$not_checked" ]]; then
   } >> "$SUMMARY"
 fi
 
+# --- CRD definitions -----------------------------------------------------------------------------
+# No schema expresses the API server's CRD rules (scope values, structural schemas), so rendered CRDs
+# are created with --dry-run=server on a throwaway kube-apiserver.
+crd_dir="$WORK_DIR/crds-to-check"
+mkdir -p "$crd_dir"
+: > "$WORK_DIR/crd-sources.txt"
+crds=0
+for f in "$WORK_DIR"/manifests/*; do
+  [[ -f "$f" ]] || continue
+  # A file yq cannot parse is already reported by kubeconform.
+  yq -o json -I0 'select(.apiVersion == "apiextensions.k8s.io/v1" and .kind == "CustomResourceDefinition")' "$f" \
+    > "$WORK_DIR/crd-docs.jsonl" 2>/dev/null || continue
+  while IFS= read -r doc; do
+    [[ -n "$doc" ]] || continue
+    crds=$((crds + 1))
+    printf '%s\n' "$doc" > "$crd_dir/$(printf '%05d' "$crds").json"
+    basename "$f" >> "$WORK_DIR/crd-sources.txt"
+  done < "$WORK_DIR/crd-docs.jsonl"
+done
+
+apiserver_pids=()
+stop_apiserver() { [[ ${#apiserver_pids[@]} -eq 0 ]] || kill "${apiserver_pids[@]}" 2>/dev/null || true; }
+trap stop_apiserver EXIT
+
+# start_apiserver: runs etcd and kube-apiserver on loopback ports; sets kube=(kubectl with its flags).
+start_apiserver() {
+  local dir="$WORK_DIR/envtest" base etcd_port peer_port api_port i
+  mkdir -p "$dir/certs"
+  base=$((20000 + RANDOM % 20000))
+  etcd_port=$base peer_port=$((base + 1)) api_port=$((base + 2))
+  openssl genrsa -out "$dir/sa.key" 2048 2>/dev/null && openssl rsa -in "$dir/sa.key" -pubout -out "$dir/sa.pub" 2>/dev/null \
+    || { error "Could not create a service account key for the CRD check."; return 1; }
+  token=$(openssl rand -hex 16)
+  echo "$token,validate-manifests,validate-manifests,system:masters" > "$dir/tokens.csv"
+  "$BIN_DIR/etcd" --data-dir "$dir/etcd" --listen-client-urls "http://127.0.0.1:$etcd_port" \
+    --advertise-client-urls "http://127.0.0.1:$etcd_port" --listen-peer-urls "http://127.0.0.1:$peer_port" \
+    --initial-advertise-peer-urls "http://127.0.0.1:$peer_port" --initial-cluster "default=http://127.0.0.1:$peer_port" \
+    > "$dir/etcd.log" 2>&1 &
+  apiserver_pids+=($!)
+  "$BIN_DIR/kube-apiserver" --etcd-servers "http://127.0.0.1:$etcd_port" --bind-address 127.0.0.1 \
+    --secure-port "$api_port" --cert-dir "$dir/certs" --token-auth-file "$dir/tokens.csv" --authorization-mode RBAC \
+    --service-account-issuer https://validate-manifests.invalid --service-account-key-file "$dir/sa.pub" \
+    --service-account-signing-key-file "$dir/sa.key" --service-cluster-ip-range 10.0.0.0/24 \
+    > "$dir/apiserver.log" 2>&1 &
+  apiserver_pids+=($!)
+  kube=("$BIN_DIR/kubectl" --server "https://127.0.0.1:$api_port" --insecure-skip-tls-verify --token "$token")
+  for ((i = 0; i < 90; i++)); do
+    "${kube[@]}" get --raw /readyz >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  show_log "etcd" "$dir/etcd.log"
+  show_log "kube-apiserver" "$dir/apiserver.log"
+  error "The kube-apiserver for the CRD check did not become ready."
+  return 1
+}
+
+if [[ $crds -gt 0 ]]; then
+  if ! BIN_DIR="$BIN_DIR" "$SCRIPT_DIR/install.sh" envtest > "$WORK_DIR/envtest-install.log" 2>&1; then
+    show_log "envtest install" "$WORK_DIR/envtest-install.log"
+    error "Could not install the kube-apiserver for the CRD check."
+  elif start_apiserver; then
+    server=$("$BIN_DIR/kube-apiserver" --version | awk '{print $2}')
+    {
+      echo
+      echo "### CRD definitions (kube-apiserver $server)"
+    } >> "$SUMMARY"
+    invalid=0
+    mapfile -t sources < "$WORK_DIR/crd-sources.txt"
+    for ((i = 1; i <= crds; i++)); do
+      doc="$crd_dir/$(printf '%05d' "$i").json"
+      if ! out=$("${kube[@]}" create --dry-run=server -o name -f "$doc" 2>&1); then
+        invalid=$((invalid + 1))
+        error "CRD $(jq -r '.metadata.name // "?"' "$doc") in ${sources[$((i - 1))]} is invalid for Kubernetes $server: $(head -c 500 <<< "$out")"
+      fi
+    done
+    echo "- $crds CRD(s) checked, $invalid invalid" >> "$SUMMARY"
+  fi
+  stop_apiserver
+fi
+
 # --- Removed and deprecated APIs -----------------------------------------------------------------
 {
   echo

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Installs pinned kubeconform, pluto and Kyverno CLI releases into $BIN_DIR. Each archive is checked
-# against the SHA-256 recorded here, so a changed upstream asset fails the install instead of running.
+# Installs pinned kubeconform, pluto and Kyverno CLI releases into $BIN_DIR, or with "envtest" only the
+# envtest API server; each archive is checked against the hash recorded here, so a changed asset fails.
 set -euo pipefail
 
 : "${BIN_DIR:?BIN_DIR must be set}"
@@ -10,6 +10,8 @@ KUBECONFORM_VERSION=v0.8.0
 PLUTO_VERSION=5.24.6
 # Match the Kyverno version the clusters run: older CLIs apply no rules to policies.kyverno.io/v1 policies.
 KYVERNO_VERSION=v1.20.0
+# kube-apiserver, etcd and kubectl that validate rendered CRDs; envtest's newest release.
+ENVTEST_VERSION=v1.37.0
 
 case "$(uname -s)/$(uname -m)" in
   Linux/x86_64) arch=amd64 ;;
@@ -26,9 +28,30 @@ declare -A SHA256=(
   ["kyverno-cli_${KYVERNO_VERSION}_linux_arm64.tar.gz"]=7d002205369f8ebb8a5570efb6a1bfc4fa02e67ca74d6d8cf2f27783e0e54759
 )
 
+declare -A SHA512=(
+  ["envtest-${ENVTEST_VERSION}-linux-amd64.tar.gz"]=1d1c453633b72c161a5d5a886cde7ac850be1a2ac796a9e1d4ffacacc64868295bdd2d57aa66cd0c158f5ce510f5dfe3fbc61ac21bd3dcfb875bd70658aa663a
+  ["envtest-${ENVTEST_VERSION}-linux-arm64.tar.gz"]=ae6a670502988200b0131c943758cfd3d3a58cf4e6247ef7f0e6a6467f1cd9a333c802e86101f0446b1b92a0e327387224e1e44fe1a4693da0929c6e529cfe9a
+)
+
 mkdir -p "$BIN_DIR"
 download=$(mktemp -d)
 trap 'rm -rf "$download"' EXIT
+
+if [[ "${1:-}" == envtest ]]; then
+  asset="envtest-${ENVTEST_VERSION}-linux-${arch}.tar.gz"
+  curl -fsSL --retry 3 -o "$download/$asset" \
+    "https://github.com/kubernetes-sigs/controller-tools/releases/download/envtest-${ENVTEST_VERSION}/$asset"
+  echo "${SHA512[$asset]}  $download/$asset" | sha512sum -c --quiet - || {
+    echo "::error::SHA-512 mismatch for $asset, refusing to install it."
+    exit 1
+  }
+  tar -xzf "$download/$asset" -C "$download"
+  for binary in etcd kube-apiserver kubectl; do
+    command install -m 0755 "$download/controller-tools/envtest/$binary" "$BIN_DIR/$binary"
+  done
+  echo "Installed etcd, kube-apiserver and kubectl from $asset"
+  exit 0
+fi
 
 # install_tool <url> <asset> <binary>: downloads, verifies and extracts <binary> from the archive.
 install_tool() {
