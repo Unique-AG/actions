@@ -289,13 +289,15 @@ done
 apiserver_pids=()
 stop_apiserver() {
   [[ ${#apiserver_pids[@]} -eq 0 ]] && return 0
-  kill "${apiserver_pids[@]}" 2>/dev/null || true
+  # Throwaway processes: SIGKILL, since kube-apiserver can wait on its graceful shutdown for minutes.
+  kill -9 "${apiserver_pids[@]}" 2>/dev/null || true
   wait "${apiserver_pids[@]}" 2>/dev/null || true
   apiserver_pids=()
 }
 trap stop_apiserver EXIT
 
 # start_apiserver <bin dir>: runs etcd and kube-apiserver on loopback ports; sets kube=(kubectl with flags).
+# Like envtest, etcd skips fsync: the data is thrown away, and fsync on slow runner disks stalls it.
 start_apiserver() {
   local bin="$1" dir="$WORK_DIR/envtest-${1##*-}" base etcd_port peer_port api_port i
   rm -rf "$dir"
@@ -309,7 +311,7 @@ start_apiserver() {
   "$bin/etcd" --data-dir "$dir/etcd" --listen-client-urls "http://127.0.0.1:$etcd_port" \
     --advertise-client-urls "http://127.0.0.1:$etcd_port" --listen-peer-urls "http://127.0.0.1:$peer_port" \
     --initial-advertise-peer-urls "http://127.0.0.1:$peer_port" --initial-cluster "default=http://127.0.0.1:$peer_port" \
-    > "$dir/etcd.log" 2>&1 &
+    --unsafe-no-fsync > "$dir/etcd.log" 2>&1 &
   apiserver_pids+=($!)
   "$bin/kube-apiserver" --etcd-servers "http://127.0.0.1:$etcd_port" --bind-address 127.0.0.1 \
     --secure-port "$api_port" --cert-dir "$dir/certs" --token-auth-file "$dir/tokens.csv" --authorization-mode RBAC \
@@ -317,9 +319,12 @@ start_apiserver() {
     --service-account-signing-key-file "$dir/sa.key" --service-cluster-ip-range 10.0.0.0/24 \
     > "$dir/apiserver.log" 2>&1 &
   apiserver_pids+=($!)
-  kube=("$bin/kubectl" --server "https://127.0.0.1:$api_port" --insecure-skip-tls-verify --token "$token")
-  for ((i = 0; i < 90; i++)); do
+  # A request timeout keeps a stalled server from hanging the job.
+  kube=("$bin/kubectl" --server "https://127.0.0.1:$api_port" --insecure-skip-tls-verify --token "$token" --request-timeout 60s)
+  for ((i = 0; i < 180; i++)); do
     "${kube[@]}" get --raw /readyz >/dev/null 2>&1 && return 0
+    # Stop waiting as soon as either process has exited.
+    kill -0 "${apiserver_pids[@]}" 2>/dev/null || break
     sleep 1
   done
   show_log "etcd" "$dir/etcd.log"
@@ -337,6 +342,8 @@ if [[ $crds -gt 0 ]]; then
       error "Could not install a kube-apiserver for Kubernetes $minor: $(grep -m1 '::error::' "$WORK_DIR/envtest-install-$minor.log" | sed 's/^::error:://')"
       continue
     fi
+    echo "Checking $crds CRD(s) on a Kubernetes $minor API server."
+    started=$SECONDS
     if ! start_apiserver "$BIN_DIR/envtest-$minor"; then
       stop_apiserver
       continue
@@ -348,8 +355,11 @@ if [[ $crds -gt 0 ]]; then
       if ! out=$("${kube[@]}" create --dry-run=server -o name -f "$doc" 2>&1); then
         invalid=$((invalid + 1))
         error "CRD $(jq -r '.metadata.name // "?"' "$doc") in ${sources[$((i - 1))]} is invalid for Kubernetes $server: $(head -c 500 <<< "$out")"
+        # A timeout says nothing about the CRD; show the server's side of it.
+        [[ "$out" == *"Timeout"* || "$out" == *"timeout"* ]] && show_log "kube-apiserver" "$WORK_DIR/envtest-$minor/apiserver.log"
       fi
     done
+    echo "Checked $crds CRD(s) on Kubernetes $server in $((SECONDS - started))s."
     {
       echo
       echo "### CRD definitions (kube-apiserver $server)"

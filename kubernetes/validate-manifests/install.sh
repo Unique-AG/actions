@@ -57,7 +57,7 @@ if [[ "${1:-}" == envtest ]]; then
     exit 1
   fi
   # Steps of one job share BIN_DIR, so a minor installed by an earlier step is reused.
-  if [[ -x "$BIN_DIR/envtest-$minor/kube-apiserver" ]]; then
+  if [[ -f "$BIN_DIR/envtest-$minor/.complete" ]]; then
     echo "envtest $release already installed"
     exit 0
   fi
@@ -73,6 +73,8 @@ if [[ "${1:-}" == envtest ]]; then
   for binary in etcd kube-apiserver kubectl; do
     command install -m 0755 "$download/controller-tools/envtest/$binary" "$BIN_DIR/envtest-$minor/$binary"
   done
+  # Written last, so a partial install is never reused.
+  echo "$release" > "$BIN_DIR/envtest-$minor/.complete"
   echo "Installed etcd, kube-apiserver and kubectl from $asset"
   exit 0
 fi
