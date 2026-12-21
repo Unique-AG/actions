@@ -267,8 +267,8 @@ if [[ -s "$not_checked" ]]; then
 fi
 
 # --- CRD definitions -----------------------------------------------------------------------------
-# No schema expresses the API server's CRD rules (scope values, structural schemas), so rendered CRDs
-# are created with --dry-run=server on a throwaway kube-apiserver.
+# No schema expresses the API server's CRD rules (scope values, structural schemas, CEL by version), so
+# rendered CRDs are created with --dry-run=server on a throwaway kube-apiserver of each requested minor.
 crd_dir="$WORK_DIR/crds-to-check"
 mkdir -p "$crd_dir"
 : > "$WORK_DIR/crd-sources.txt"
@@ -287,12 +287,18 @@ for f in "$WORK_DIR"/manifests/*; do
 done
 
 apiserver_pids=()
-stop_apiserver() { [[ ${#apiserver_pids[@]} -eq 0 ]] || kill "${apiserver_pids[@]}" 2>/dev/null || true; }
+stop_apiserver() {
+  [[ ${#apiserver_pids[@]} -eq 0 ]] && return 0
+  kill "${apiserver_pids[@]}" 2>/dev/null || true
+  wait "${apiserver_pids[@]}" 2>/dev/null || true
+  apiserver_pids=()
+}
 trap stop_apiserver EXIT
 
-# start_apiserver: runs etcd and kube-apiserver on loopback ports; sets kube=(kubectl with its flags).
+# start_apiserver <bin dir>: runs etcd and kube-apiserver on loopback ports; sets kube=(kubectl with flags).
 start_apiserver() {
-  local dir="$WORK_DIR/envtest" base etcd_port peer_port api_port i
+  local bin="$1" dir="$WORK_DIR/envtest-${1##*-}" base etcd_port peer_port api_port i
+  rm -rf "$dir"
   mkdir -p "$dir/certs"
   base=$((20000 + RANDOM % 20000))
   etcd_port=$base peer_port=$((base + 1)) api_port=$((base + 2))
@@ -300,18 +306,18 @@ start_apiserver() {
     || { error "Could not create a service account key for the CRD check."; return 1; }
   token=$(openssl rand -hex 16)
   echo "$token,validate-manifests,validate-manifests,system:masters" > "$dir/tokens.csv"
-  "$BIN_DIR/etcd" --data-dir "$dir/etcd" --listen-client-urls "http://127.0.0.1:$etcd_port" \
+  "$bin/etcd" --data-dir "$dir/etcd" --listen-client-urls "http://127.0.0.1:$etcd_port" \
     --advertise-client-urls "http://127.0.0.1:$etcd_port" --listen-peer-urls "http://127.0.0.1:$peer_port" \
     --initial-advertise-peer-urls "http://127.0.0.1:$peer_port" --initial-cluster "default=http://127.0.0.1:$peer_port" \
     > "$dir/etcd.log" 2>&1 &
   apiserver_pids+=($!)
-  "$BIN_DIR/kube-apiserver" --etcd-servers "http://127.0.0.1:$etcd_port" --bind-address 127.0.0.1 \
+  "$bin/kube-apiserver" --etcd-servers "http://127.0.0.1:$etcd_port" --bind-address 127.0.0.1 \
     --secure-port "$api_port" --cert-dir "$dir/certs" --token-auth-file "$dir/tokens.csv" --authorization-mode RBAC \
     --service-account-issuer https://validate-manifests.invalid --service-account-key-file "$dir/sa.pub" \
     --service-account-signing-key-file "$dir/sa.key" --service-cluster-ip-range 10.0.0.0/24 \
     > "$dir/apiserver.log" 2>&1 &
   apiserver_pids+=($!)
-  kube=("$BIN_DIR/kubectl" --server "https://127.0.0.1:$api_port" --insecure-skip-tls-verify --token "$token")
+  kube=("$bin/kubectl" --server "https://127.0.0.1:$api_port" --insecure-skip-tls-verify --token "$token")
   for ((i = 0; i < 90; i++)); do
     "${kube[@]}" get --raw /readyz >/dev/null 2>&1 && return 0
     sleep 1
@@ -323,17 +329,20 @@ start_apiserver() {
 }
 
 if [[ $crds -gt 0 ]]; then
-  if ! BIN_DIR="$BIN_DIR" "$SCRIPT_DIR/install.sh" envtest > "$WORK_DIR/envtest-install.log" 2>&1; then
-    show_log "envtest install" "$WORK_DIR/envtest-install.log"
-    error "Could not install the kube-apiserver for the CRD check."
-  elif start_apiserver; then
-    server=$("$BIN_DIR/kube-apiserver" --version | awk '{print $2}')
-    {
-      echo
-      echo "### CRD definitions (kube-apiserver $server)"
-    } >> "$SUMMARY"
+  mapfile -t sources < "$WORK_DIR/crd-sources.txt"
+  mapfile -t minors < <(printf '%s\n' "${versions[@]}" | cut -d. -f1,2 | sort -uV)
+  for minor in "${minors[@]}"; do
+    if ! BIN_DIR="$BIN_DIR" "$SCRIPT_DIR/install.sh" envtest "$minor" > "$WORK_DIR/envtest-install-$minor.log" 2>&1; then
+      show_log "envtest install for Kubernetes $minor" "$WORK_DIR/envtest-install-$minor.log"
+      error "Could not install a kube-apiserver for Kubernetes $minor: $(grep -m1 '::error::' "$WORK_DIR/envtest-install-$minor.log" | sed 's/^::error:://')"
+      continue
+    fi
+    if ! start_apiserver "$BIN_DIR/envtest-$minor"; then
+      stop_apiserver
+      continue
+    fi
+    server=$("$BIN_DIR/envtest-$minor/kube-apiserver" --version | awk '{print $2}')
     invalid=0
-    mapfile -t sources < "$WORK_DIR/crd-sources.txt"
     for ((i = 1; i <= crds; i++)); do
       doc="$crd_dir/$(printf '%05d' "$i").json"
       if ! out=$("${kube[@]}" create --dry-run=server -o name -f "$doc" 2>&1); then
@@ -341,9 +350,13 @@ if [[ $crds -gt 0 ]]; then
         error "CRD $(jq -r '.metadata.name // "?"' "$doc") in ${sources[$((i - 1))]} is invalid for Kubernetes $server: $(head -c 500 <<< "$out")"
       fi
     done
-    echo "- $crds CRD(s) checked, $invalid invalid" >> "$SUMMARY"
-  fi
-  stop_apiserver
+    {
+      echo
+      echo "### CRD definitions (kube-apiserver $server)"
+      echo "- $crds CRD(s) checked, $invalid invalid"
+    } >> "$SUMMARY"
+    stop_apiserver
+  done
 fi
 
 # --- Removed and deprecated APIs -----------------------------------------------------------------

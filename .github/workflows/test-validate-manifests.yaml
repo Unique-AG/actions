@@ -49,8 +49,8 @@ jobs:
           kyverno_policies: kubernetes/validate-manifests/tests/policies.yaml
           crds: kubernetes/validate-manifests/tests/crds
 
-      # Errors: 8 schema (4 per version), 2 unserved APIs, 1 removed API, 3 CRDs not converted, 4 CRDs the API server
-      # rejects, 2 cluster and 2 unscored Deny. Warnings: 4 Audit violations (see tests/).
+      # Errors: 8 schema, 2 unserved APIs, 1 removed API, 3 CRDs not converted, 9 API server rejections (4 CRDs on both
+      # versions, isSemver on 1.32 only), 2 cluster and 2 unscored Deny. Warnings: 4 Audit violations (see tests/).
       - name: Broken manifests report each problem
         shell: bash
         env:
@@ -59,7 +59,7 @@ jobs:
           WARNINGS: ${{ steps.bad.outputs.warnings }}
         run: |
           echo "outcome=$OUTCOME errors=$ERRORS warnings=$WARNINGS"
-          [[ "$OUTCOME" == failure && "$ERRORS" == 22 && "$WARNINGS" == 4 ]]
+          [[ "$OUTCOME" == failure && "$ERRORS" == 27 && "$WARNINGS" == 4 ]]
 
       - name: A kind without a schema fails in strict mode
         id: missing
